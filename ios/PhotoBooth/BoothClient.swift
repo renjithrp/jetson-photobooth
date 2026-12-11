@@ -9,12 +9,14 @@ import SwiftUI
 /// Endpoints mirror backend/main.py exactly:
 ///   GET  /api/system/info            – health/status
 ///   GET  /api/preview/stream         – MJPEG live view (rendered by LiveView's WKWebView)
-///   POST /api/capture                – trigger a session
+///   POST /api/capture                – trigger a session (+ /api/capture/cancel)
+///   WS   /ws                         – live state events (countdown, capturing, review…)
 ///   POST /api/faces/find (multipart) – find-my-photos by selfie
 ///   GET  /api/share/options          – which share options are enabled
 ///   POST /api/share/whatsapp         – leave a number for WhatsApp delivery
 ///   POST /api/share/drive            – opt photos in for Google Drive
 ///   POST /api/login {pin}            – admin login (sets the session cookie)
+///   POST /api/logout                 – drop the session cookie
 ///   GET  /api/auth/check             – is the session still valid
 ///   GET  /api/consent/whatsapp/pending, POST /api/consent/whatsapp/sent (admin)
 @MainActor
@@ -30,6 +32,28 @@ final class BoothClient: ObservableObject {
     @Published var options: ShareOptions = .init()
     @Published var isAdmin = false
     @Published var lastError: String?
+    /// Live booth state from the /ws event stream (see BoothState).
+    @Published var live: BoothState = .idle
+    /// False while the event stream is down — callers fall back to polling `status`.
+    @Published var liveConnected = false
+    /// Bumped each time a session finishes with new photos (review event).
+    @Published var captureCount = 0
+
+    /// Is a capture session running? Live state when we have it, else the last poll.
+    var sessionActive: Bool { liveConnected ? live.isActive : (status?.busy ?? false) }
+
+    // MARK: - kiosk lock
+    /// The iPad faces guests, so the gallery (every guest's photos) and the setup
+    /// screens ask for the admin PIN. An unlock lasts a few minutes of staff use and
+    /// then lapses on its own — the admin cookie lives for days, so `isAdmin` alone
+    /// would leave the kiosk open to the next guest.
+    @AppStorage("kioskLock") var kioskLock: Bool = true
+    @Published private(set) var unlockedUntil: Date = .distantPast
+    static let unlockSeconds: TimeInterval = 300
+
+    var kioskUnlocked: Bool { !kioskLock || unlockedUntil > Date() }
+    func lockKiosk() { unlockedUntil = .distantPast }
+    private func unlockKiosk() { unlockedUntil = Date().addingTimeInterval(Self.unlockSeconds) }
 
     private lazy var session: URLSession = {
         let cfg = URLSessionConfiguration.default
@@ -40,11 +64,8 @@ final class BoothClient: ObservableObject {
         cfg.waitsForConnectivity = false
         cfg.timeoutIntervalForRequest = 10
         cfg.timeoutIntervalForResource = 60      // room for selfie uploads over Wi-Fi
-        return URLSession(configuration: cfg, delegate: TrustDelegate(host: host),
-                          delegateQueue: nil)
+        return URLSession(configuration: cfg, delegate: TrustDelegate(), delegateQueue: nil)
     }()
-
-    private var host: String { URL(string: baseURL)?.host ?? "" }
 
     /// The operator app talks to the backend on :8000 (full API). The booth's captive
     /// portal on :80 only exposes guest routes, so a bare host (no port) is normalized
@@ -113,8 +134,7 @@ final class BoothClient: ObservableObject {
         cfg.timeoutIntervalForRequest = 3
         cfg.timeoutIntervalForResource = 4
         cfg.waitsForConnectivity = false
-        return URLSession(configuration: cfg, delegate: TrustDelegate(host: host),
-                          delegateQueue: nil)
+        return URLSession(configuration: cfg, delegate: TrustDelegate(), delegateQueue: nil)
     }()
 
     /// Also used by Settings to check a typed-in address before saving it.
@@ -122,6 +142,94 @@ final class BoothClient: ObservableObject {
         guard let u = URL(string: Self.normalized(base) + "/api/system/info") else { return false }
         guard let (_, resp) = try? await probeSession.data(from: u) else { return false }
         return (resp as? HTTPURLResponse)?.statusCode == 200
+    }
+
+    // MARK: - live event stream
+    private var liveTask: Task<Void, Never>?
+
+    /// The event socket idles for minutes between captures, so it needs its own
+    /// session: the API session's 10s request timeout would tear it down. Liveness
+    /// is checked with pings instead.
+    private lazy var liveSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.waitsForConnectivity = false
+        cfg.timeoutIntervalForRequest = 24 * 3600
+        cfg.timeoutIntervalForResource = 7 * 24 * 3600
+        return URLSession(configuration: cfg, delegate: TrustDelegate(), delegateQueue: nil)
+    }()
+
+    private var liveURL: URL? {
+        guard var c = URLComponents(string: effectiveBase) else { return nil }
+        c.scheme = (c.scheme == "https") ? "wss" : "ws"
+        c.path = "/ws"
+        return c.url
+    }
+
+    /// Follow the booth's /ws stream for as long as the app runs, reconnecting
+    /// after any drop (booth restart, Wi-Fi change, address change in Settings).
+    func startLiveEvents() {
+        liveTask?.cancel()
+        liveTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                await self.runLiveConnection()
+                if self.liveConnected {
+                    self.liveConnected = false
+                    await self.refresh()          // polling takes over until we're back
+                }
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+    }
+
+    private func runLiveConnection() async {
+        guard let u = liveURL else { return }
+        let base = effectiveBase
+        let ws = liveSession.webSocketTask(with: u)
+        ws.resume()
+        defer { ws.cancel(with: .goingAway, reason: nil) }
+
+        // Ping every 10s: a booth that vanished without closing the socket (power
+        // cut, Wi-Fi drop) would otherwise leave us "connected" to nothing. Also
+        // notices the booth address being changed and reconnects to the new one.
+        let pinger = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(10))
+                if Task.isCancelled { return }
+                let alive = await Self.ping(ws)
+                let moved = self?.effectiveBase != base
+                if !alive || moved { ws.cancel(with: .goingAway, reason: nil); return }
+            }
+        }
+        defer { pinger.cancel() }
+
+        while !Task.isCancelled {
+            guard let msg = try? await ws.receive() else { return }
+            let data: Data
+            switch msg {
+            case .string(let s): data = Data(s.utf8)
+            case .data(let d):   data = d
+            @unknown default:    continue
+            }
+            // The booth sends its current state as the first frame, so receiving
+            // anything at all means the stream is genuinely up.
+            if !liveConnected { liveConnected = true }
+            guard let state = BoothState.parse(data), state != live else { continue }
+            live = state
+            if state == .review { captureCount += 1 }
+            if state == .idle { await refresh() }
+        }
+    }
+
+    /// One ping/pong round trip, false if the pong didn't come back within 5s.
+    private static func ping(_ ws: URLSessionWebSocketTask) async -> Bool {
+        await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+            let once = OnceFlag()
+            ws.sendPing { err in if once.claim() { c.resume(returning: err == nil) } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 5) {
+                if once.claim() { c.resume(returning: false) }
+            }
+        }
     }
 
     // MARK: - status / options
@@ -133,9 +241,18 @@ final class BoothClient: ObservableObject {
     }
 
     // MARK: - capture
-    func trigger() async -> Bool {
+    /// Start a session. "busy" (someone else already started one) is a different
+    /// answer from "the booth didn't reply", and the shutter says which.
+    func trigger() async -> TriggerResult {
         struct R: Decodable { let ok: Bool }
-        return (await post("/api/capture", body: [String: String]()) as R?)?.ok ?? false
+        guard let r: R = await post("/api/capture", body: [String: String]()) else { return .unreachable }
+        return r.ok ? .started : .busy
+    }
+
+    /// Abort a session that is still counting down.
+    func cancelCapture() async -> Bool {
+        struct R: Decodable { let ok: Bool }
+        return (await post("/api/capture/cancel", body: [String: String]()) as R?)?.ok ?? false
     }
 
     // MARK: - focus
@@ -207,12 +324,19 @@ final class BoothClient: ObservableObject {
         var files: [URL] = []
         for (i, p) in paths.enumerated() {
             progress(i + 1, paths.count)
-            guard let (data, resp) = try? await URLSession.shared.data(from: url(p)),
-                  (resp as? HTTPURLResponse)?.statusCode == 200 else { continue }
+            guard let data = await photoData(p) else { continue }
             let f = dir.appendingPathComponent((p as NSString).lastPathComponent)
             if (try? data.write(to: f)) != nil { files.append(f) }
         }
         return files
+    }
+
+    /// Full-res bytes of one photo, or nil. Goes through the booth session (not
+    /// URLSession.shared) so it works when the booth serves self-signed HTTPS.
+    func photoData(_ path: String) async -> Data? {
+        guard let (data, resp) = try? await session.data(from: url(path)),
+              (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return data
     }
 
     // MARK: - find my photos
@@ -232,7 +356,12 @@ final class BoothClient: ObservableObject {
             let (data, _) = try await session.data(for: req)
             return try JSONDecoder().decode(FindResult.self, from: data)
         } catch {
-            return FindResult(matched: false, photos: nil, error: error.localizedDescription)
+            // Guests read this. The system's wording ("The request timed out.",
+            // "The data couldn't be read because it is missing.") means nothing to
+            // them; the booth's own messages still come through in `error` above.
+            lastError = error.localizedDescription
+            return FindResult(matched: false, photos: nil,
+                              error: "Couldn't reach the booth — please try again.")
         }
     }
 
@@ -284,11 +413,28 @@ final class BoothClient: ObservableObject {
     }
 
     // MARK: - admin
-    func login(pin: String) async -> Bool {
+    func login(pin: String) async -> LoginResult {
+        var req = URLRequest(url: url("/api/login"))
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONEncoder().encode(["pin": pin])
+        let reply = try? await session.data(for: req)
+        let result = LoginResult.from(status: (reply?.1 as? HTTPURLResponse)?.statusCode,
+                                      body: reply?.0)
+        if result == .ok { isAdmin = true; unlockKiosk() }
+        return result
+    }
+
+    /// Really log out. This used to only flip `isAdmin` locally: the session cookie
+    /// stayed, so the next launch's checkAuth() quietly restored admin.
+    func logout() async {
         struct R: Decodable { let ok: Bool }
-        let ok = (await post("/api/login", body: ["pin": pin]) as R?)?.ok ?? false
-        isAdmin = ok
-        return ok
+        _ = await post("/api/logout", body: [String: String]()) as R?
+        // Drop the cookie ourselves too, in case the booth was unreachable.
+        let jar = HTTPCookieStorage.shared
+        for c in jar.cookies(for: url("/")) ?? [] { jar.deleteCookie(c) }
+        isAdmin = false
+        lockKiosk()
     }
 
     func checkAuth() async {
@@ -327,17 +473,47 @@ final class BoothClient: ObservableObject {
 
 /// Trusts the booth's self-signed cert / plain HTTP on the LAN host ONLY.
 /// This is a deliberate LAN-appliance exception, not a general TLS bypass.
-private final class TrustDelegate: NSObject, URLSessionDelegate {
-    let host: String
-    init(host: String) { self.host = host }
+///
+/// The host is read from the stored address at challenge time. It used to be captured
+/// when the session was first created, so after the address changed (Settings, or the
+/// watchdog falling back to the hotspot) the old host stayed trusted until relaunch
+/// and the new one was not.
+final class TrustDelegate: NSObject, URLSessionDelegate {
+    static var boothHost: String {
+        let base = UserDefaults.standard.string(forKey: "boothBaseURL") ?? "http://192.168.50.1:8000"
+        return URL(string: base)?.host ?? ""
+    }
     func urlSession(_ s: URLSession, didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        if challenge.protectionSpace.host == host,
+        if challenge.protectionSpace.host == Self.boothHost,
            let trust = challenge.protectionSpace.serverTrust {
             completionHandler(.useCredential, URLCredential(trust: trust))
         } else {
             completionHandler(.performDefaultHandling, nil)
         }
+    }
+}
+
+/// Session for photo bytes fetched outside BoothClient (the zoomable viewer), with
+/// the same booth-host trust as the API session.
+enum BoothImages {
+    static let session: URLSession = {
+        let cfg = URLSessionConfiguration.default
+        cfg.waitsForConnectivity = false
+        cfg.timeoutIntervalForRequest = 15
+        return URLSession(configuration: cfg, delegate: TrustDelegate(), delegateQueue: nil)
+    }()
+}
+
+/// Lets exactly one of two racing callbacks win.
+private final class OnceFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var claimed = false
+    func claim() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if claimed { return false }
+        claimed = true
+        return true
     }
 }
 

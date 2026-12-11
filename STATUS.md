@@ -159,11 +159,36 @@ off the phone like any app.)
 - Kiosk behaviors: auto-joins the booth hotspot on open (NEHotspotConfiguration), screen
   never auto-locks, 10 s idle → cancellable 5 s countdown (with mini live view + "Go to
   camera") unwinds to the booth screen.
+- **Live session state** (not yet in a TestFlight build): follows the booth's `/ws`
+  events, so the countdown number, "Shot 1 of 2", "Processing…", cancel and error
+  messages show on the iPad for gesture- and remote-started sessions too. During the
+  countdown the shutter turns into a red stop button (`POST /api/capture/cancel`). A
+  shutter press the booth refuses or never receives now says so. Falls back to the old
+  polling when the event stream is down.
+- **Kiosk lock** (App settings → "Ask for the admin PIN", on by default): photo gallery,
+  gesture tuning, booth admin and app settings ask for the admin PIN and re-lock after
+  5 minutes (or ⋯ → Lock now). The capture shutter and "Get your photos" stay open.
+  App settings open without a PIN while the booth is unreachable, since the PIN is
+  checked by the booth and the address is what needs fixing then.
+- Admin PIN prompt reports wrong PIN / lockout wait / booth unreachable; **Log out**
+  calls `POST /api/logout` and drops the cookie (it used to come back on next launch).
 - Talks to the backend on **:8000** (the captive :80 only exposes guest routes).
 - Self-healing: a connectivity watchdog probes every ~12 s and re-joins Wi-Fi / re-finds
   the booth (fail-fast HTTP timeouts — a booth restart can't wedge it), and the live view
   reconnects itself via a load-event heartbeat (~10 s after a stream drop) instead of
   freezing while the status pill stays green.
+
+## Key changes (2026-12-11 session)
+iPad app only — **no booth-side change, nothing deployed, no TestFlight upload** (bump
+`CURRENT_PROJECT_VERSION` past 3 before the next one). Live `/ws` session state with
+on-screen countdown + cancel; shutter failures reported; kiosk lock; real logout and PIN
+feedback; guests no longer see raw system error text from a failed selfie search; photo
+downloads/auto-save/zoom viewer go through a session that trusts the *current* booth host
+(thumbnails still use `AsyncImage`, so they would not load from a self-signed-HTTPS
+booth); auto-save forgets photos deleted from the booth and skips whatever is on the
+booth at first run, whatever the count. New `PhotoBoothTests` unit-test target (18
+tests) — see `ios/README.md`. Verified in the iPad Air simulator against the local
+mock-camera backend; not yet run on the real iPad or booth.
 
 ## Key changes (2026-08-28 session)
 App icon added (six-blade aperture, booth teal): one geometry source in `tools/make_icon.py`

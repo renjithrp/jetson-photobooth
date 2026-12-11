@@ -99,6 +99,25 @@ the gallery can tell "no photos" apart from "no booth" — collapsing the two ma
 outage read as an empty event. `downloadToTemp` is shared by the gallery's AirDrop and
 the viewer's per-photo actions.
 
+## Live state, kiosk lock, tests
+`BoothClient.startLiveEvents()` follows the booth's `/ws` stream (`BoothState.swift`
+decodes it) and publishes `live` / `liveConnected`; `BoothView` draws the countdown and
+capture banners from it and turns the shutter into a stop button while the booth is
+counting down. Without the stream the app falls back to polling `/api/system/info`.
+
+`PinGate.swift` is the one admin-PIN prompt (admin sheet, gesture tuning, kiosk lock).
+The kiosk lock (`kioskLock` in App settings, on by default) puts the gallery and the
+setup screens behind it; an unlock lasts `BoothClient.unlockSeconds`.
+
+Unit tests live in `PhotoBoothTests/` and cover the pure logic only (address
+normalising, event parsing, login results, auto-save planning, QR helpers):
+
+```
+xcodegen generate
+xcodebuild test -project PhotoBooth.xcodeproj -scheme PhotoBooth \
+  -destination 'platform=iOS Simulator,name=iPad Air 11-inch (M4)' CODE_SIGNING_ALLOWED=NO
+```
+
 ## App icon
 `PhotoBooth/Assets.xcassets/AppIcon.appiconset/` holds a single opaque 1024px icon
 (iOS derives the rest). It is generated from the booth artwork by

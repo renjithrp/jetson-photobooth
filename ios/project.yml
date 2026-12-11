@@ -56,3 +56,31 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
+  # Unit tests for the pure logic (address normalising, /ws event parsing, login
+  # results, auto-save planning, QR generation). Run:
+  #   xcodebuild test -project PhotoBooth.xcodeproj -scheme PhotoBooth \
+  #     -destination 'platform=iOS Simulator,name=iPad Air 11-inch (M4)'
+  PhotoBoothTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: PhotoBoothTests
+    dependencies:
+      - target: PhotoBooth
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.renjithrp.photobooth.tests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  PhotoBooth:
+    build:
+      targets:
+        PhotoBooth: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - PhotoBoothTests
+    archive:
+      config: Release

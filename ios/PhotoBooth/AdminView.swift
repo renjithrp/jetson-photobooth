@@ -6,7 +6,6 @@ struct AdminView: View {
     @EnvironmentObject var booth: BoothClient
     @Environment(\.dismiss) var dismiss
     @Environment(\.openURL) var openURL
-    @State private var pin = ""
     @State private var pending: [PendingRecipient] = []
     @State private var loading = false
     @State private var net: NetworkStatus?
@@ -33,16 +32,8 @@ struct AdminView: View {
         }
     }
 
-    private var gate: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "lock.shield").font(.largeTitle)
-            SecureField("PIN", text: $pin).keyboardType(.numberPad)
-                .multilineTextAlignment(.center).font(.title2)
-                .frame(width: 160).textFieldStyle(.roundedBorder)
-            Button("Unlock") { Task { _ = await booth.login(pin: pin); await reload() } }
-                .buttonStyle(.borderedProminent)
-        }.padding()
-    }
+    // the console loads itself (.task) once the PIN is accepted
+    private var gate: some View { PinGate() }
 
     private var console: some View {
         List {
@@ -67,7 +58,7 @@ struct AdminView: View {
                     }.padding(.vertical, 4)
                 }
             }
-            Section { Button("Log out") { booth.isAdmin = false } }
+            Section { Button("Log out") { Task { await booth.logout() } } }
         }
         .refreshable { await reload() }
         .task { await reload() }

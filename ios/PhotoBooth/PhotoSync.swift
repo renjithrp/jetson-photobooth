@@ -7,7 +7,8 @@ import SwiftUI
 /// Polls the booth gallery every 20s while the app runs; anything not yet saved is
 /// downloaded full-res and added to Photos (add-only permission — the app never
 /// reads the library). Saved capture paths are remembered in UserDefaults so each
-/// photo lands exactly once, across launches. Toggle lives in Settings
+/// photo lands exactly once, across launches; paths the booth has since deleted are
+/// dropped from that list, and photos already on the booth at first run are skipped. Toggle lives in Settings
 /// ("Auto-save new photos"), on by default.
 @MainActor
 final class PhotoSync: ObservableObject {
@@ -16,6 +17,7 @@ final class PhotoSync: ObservableObject {
 
     private var task: Task<Void, Never>?
     private let savedKey = "syncedPhotoPaths"
+    private let baselineKey = "syncBaselineDone"
     private var syncing = false
 
     func start(booth: BoothClient) {
@@ -36,15 +38,19 @@ final class PhotoSync: ObservableObject {
         syncing = true
         defer { syncing = false }
 
-        let photos = await booth.gallery()
-        var saved = Set(UserDefaults.standard.stringArray(forKey: savedKey) ?? [])
-        // First run on a booth with an existing gallery: adopt the backlog silently
-        // instead of bulk-dumping hundreds of old photos into the iPad.
-        if saved.isEmpty && photos.count > 30 {
-            UserDefaults.standard.set(photos, forKey: savedKey)
-            return
-        }
-        let fresh = photos.filter { !saved.contains($0) }
+        // nil = booth unreachable. Must not be read as "the booth has no photos":
+        // that would wipe the saved list and re-save everything next time.
+        guard let sessions = await booth.gallerySessions() else { return }
+        let photos = sessions.flatMap { $0.images }
+        let d = UserDefaults.standard
+        let known = Set(d.stringArray(forKey: savedKey) ?? [])
+        // Installs from before the baseline flag existed already have a saved list.
+        let baselineDone = d.bool(forKey: baselineKey) || !known.isEmpty
+        let plan = SyncPlan.plan(onBooth: photos, saved: known, baselineDone: baselineDone)
+        var saved = plan.remember
+        d.set(Array(saved), forKey: savedKey)
+        d.set(true, forKey: baselineKey)
+        let fresh = plan.fetch
         guard !fresh.isEmpty else { return }
 
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
@@ -53,10 +59,8 @@ final class PhotoSync: ObservableObject {
             return
         }
         var added = 0
-        for path in fresh.prefix(30) {           // cap per cycle; the rest follow next poll
-            guard let (data, resp) = try? await URLSession.shared.data(from: booth.url(path)),
-                  (resp as? HTTPURLResponse)?.statusCode == 200, data.count > 10_000
-            else { continue }
+        for path in fresh {                      // capped per cycle; the rest follow next poll
+            guard let data = await booth.photoData(path), data.count > 10_000 else { continue }
             do {
                 try await PHPhotoLibrary.shared().performChanges {
                     let req = PHAssetCreationRequest.forAsset()

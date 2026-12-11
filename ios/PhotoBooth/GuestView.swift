@@ -321,11 +321,17 @@ struct QRStepsView: View {
         while !Task.isCancelled {
             let onScreen = Date().timeIntervalSince(openedAt)
             if page == 0, let ages = await booth.hotspotGuestAges(),
-               ages.contains(where: { Double($0) < onScreen }) {
+               Self.joinedSinceOpen(ages: ages, onScreen: onScreen) {
                 withAnimation { autoAdvanced = true; page = 1 }
             }
             try? await Task.sleep(for: .seconds(2))
         }
+    }
+
+    /// Did any phone join the hotspot after this screen appeared? `ages` are seconds
+    /// since each phone associated; `onScreen` is how long the QR has been showing.
+    static func joinedSinceOpen(ages: [Int], onScreen: TimeInterval) -> Bool {
+        ages.contains { Double($0) < onScreen }
     }
 
     private func qrImageView(_ img: UIImage?, missing: String) -> some View {

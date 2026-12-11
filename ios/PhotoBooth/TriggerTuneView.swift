@@ -11,7 +11,6 @@ struct TriggerTuneView: View {
 
     @State private var cfg = TriggerConfig()
     @State private var loaded = false
-    @State private var pin = ""
     @State private var saveState: String?
     @State private var saveTask: Task<Void, Never>?
 
@@ -33,12 +32,7 @@ struct TriggerTuneView: View {
     }
 
     private var gate: some View {
-        Form {
-            Section("Admin PIN required") {
-                SecureField("PIN", text: $pin).keyboardType(.numberPad)
-                Button("Unlock") { Task { _ = await booth.login(pin: pin); await load() } }
-            }
-        }
+        PinGate(prompt: "Admin PIN required") { Task { await load() } }
     }
 
     private var form: some View {

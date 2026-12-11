@@ -12,6 +12,7 @@ struct PhotoPagerView: View {
     @State private var index: Int
     @State private var busy = false
     @State private var share: TempFiles?
+    @State private var toast: ToastMessage?
 
     init(photos: [String], selected: Binding<Set<String>>, start: Int) {
         self.photos = photos
@@ -61,6 +62,7 @@ struct PhotoPagerView: View {
             }
         }
         .sheet(item: $share) { s in ShareSheet(items: s.urls) }
+        .toast($toast)
         .idleReturn()
     }
 
@@ -73,7 +75,12 @@ struct PhotoPagerView: View {
         busy = true
         let files = await booth.downloadToTemp([u])
         busy = false
-        if !files.isEmpty { share = TempFiles(urls: files) }
+        if files.isEmpty {
+            // was silent: the spinner stopped and nothing else happened
+            toast = ToastMessage(text: "Couldn't fetch the photo — is the booth reachable?", kind: .error)
+        } else {
+            share = TempFiles(urls: files)
+        }
     }
 
     private func downloadCurrent() {
@@ -146,7 +153,7 @@ struct ZoomableAsyncImage: UIViewRepresentable {
             Task { @MainActor in
                 var req = URLRequest(url: u)
                 req.cachePolicy = .returnCacheDataElseLoad
-                if let (data, _) = try? await URLSession.shared.data(for: req) {
+                if let (data, _) = try? await BoothImages.session.data(for: req) {
                     // ignore if the page was recycled for a different photo meanwhile
                     if self.url == u { self.imageView?.image = UIImage(data: data) }
                 }

@@ -18,6 +18,22 @@ struct BoothView: View {
     @State private var liveReload = 0        // bump to force the MJPEG stream to reconnect
     @State private var focusing = false      // tap-to-focus reticle is showing
     @State private var toast: ToastMessage?  // reconnect / capture feedback
+    @State private var pinFor: Locked?       // screen waiting behind the PIN prompt
+    @State private var afterPin: Locked?     // …and the one to open once it's accepted
+
+    /// Screens behind the kiosk lock (see BoothClient.kioskLock).
+    enum Locked: String, Identifiable {
+        case gallery, tune, admin, settings
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .gallery:  return "the photo gallery"
+            case .tune:     return "gesture tuning"
+            case .admin:    return "booth admin"
+            case .settings: return "app settings"
+            }
+        }
+    }
 
     var body: some View {
         ZStack {
@@ -45,18 +61,18 @@ struct BoothView: View {
                     // five-item list made "Reconnect" as prominent as "Gallery".
                     Menu {
                         Section {
-                            Button { showGallery = true } label: {
+                            Button { open(.gallery) } label: {
                                 Label("Photo gallery", systemImage: "photo.on.rectangle")
                             }
                         }
                         Section("Booth setup") {
-                            Button { showTune = true } label: {
+                            Button { open(.tune) } label: {
                                 Label("Gesture tuning", systemImage: "hand.raised")
                             }
-                            Button { showAdmin = true } label: {
+                            Button { open(.admin) } label: {
                                 Label("Booth admin", systemImage: "lock.shield")
                             }
-                            Button { showSettings = true } label: {
+                            Button { open(.settings) } label: {
                                 Label("App settings", systemImage: "gearshape")
                             }
                         }
@@ -65,7 +81,15 @@ struct BoothView: View {
                                 Label("Reconnect to booth", systemImage: "arrow.clockwise")
                             }
                         }
+                        if booth.kioskLock && booth.kioskUnlocked {
+                            Section {
+                                Button { booth.lockKiosk() } label: {
+                                    Label("Lock now", systemImage: "lock")
+                                }
+                            }
+                        }
                     } label: { circleIcon("ellipsis") }
+                        .accessibilityLabel("Menu")
                 }
                 Spacer()
             }
@@ -75,16 +99,19 @@ struct BoothView: View {
             HStack {
                 VStack {
                     Spacer()
-                    Button { showGallery = true } label: { galleryButton }
+                    Button { open(.gallery) } label: { galleryButton }
+                        .accessibilityLabel("Photo gallery")
                 }
                 Spacer()
-                Button { Task { await shoot() } } label: {
-                    ShutterButton(busy: triggering || (booth.status?.busy ?? false))
+                Button { Task { await shutterTap() } } label: {
+                    ShutterButton(busy: triggering || booth.sessionActive, cancel: canCancel)
                 }
-                .disabled(triggering || (booth.status?.busy ?? false))
+                .disabled(triggering || (booth.sessionActive && !canCancel))
                 .padding(.trailing, 24)
             }
             .padding()
+
+            liveOverlay
 
             // big friendly guest call-to-action
             VStack {
@@ -106,6 +133,21 @@ struct BoothView: View {
         // wasted most of the display and squeezed the photo grid.
         .fullScreenCover(isPresented: $showGallery,
                          onDismiss: { liveReload += 1; Task { await loadThumb() } }) { GalleryView() }
+        .sheet(item: $pinFor, onDismiss: {
+            // open the requested screen only after the PIN sheet is fully gone —
+            // presenting it while this one is still dismissing gets dropped
+            if let d = afterPin { afterPin = nil; present(d) } else { liveReload += 1 }
+        }) { d in
+            NavigationStack {
+                PinGate(prompt: "Enter the admin PIN to open \(d.title)") {
+                    afterPin = d; pinFor = nil
+                }
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { pinFor = nil } }
+                }
+            }
+        }
         .sheet(isPresented: $showAdmin, onDismiss: { liveReload += 1 }) { AdminView() }
         .sheet(isPresented: $showSettings, onDismiss: { liveReload += 1 }) { SettingsSheet() }
         // half-height so the live view + detection overlay stay visible while tuning
@@ -122,6 +164,70 @@ struct BoothView: View {
         }
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true }   // never auto-lock in the booth
         .task { await loadThumb() }
+        // a session finished (however it was started) — show its photo on the button
+        .onChange(of: booth.captureCount) { _ in Task { await loadThumb() } }
+    }
+
+    // MARK: - live session state
+    private var canCancel: Bool { booth.liveConnected && booth.live.canCancel }
+
+    /// The booth's session as it happens: the countdown number, then what the
+    /// camera is doing. Driven by /ws, so it shows for gesture- and remote-started
+    /// sessions too, not just this shutter.
+    @ViewBuilder private var liveOverlay: some View {
+        if booth.liveConnected {
+            Group {
+                switch booth.live {
+                case .countdown(let n):
+                    Text("\(n)")
+                        .font(.system(size: 240, weight: .heavy, design: .rounded))
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.6), radius: 14)
+                        .id(n)
+                        .transition(.scale(scale: 1.25).combined(with: .opacity))
+                case .capturing(let shot, let total):
+                    liveBanner(total > 1 ? "Shot \(shot) of \(total)" : "Smile — hold it!",
+                               icon: "camera.fill", tint: .white)
+                case .processing:
+                    liveBanner("Processing…", icon: "hourglass", tint: .white)
+                case .cancelled:
+                    liveBanner("Cancelled", icon: "xmark.circle.fill", tint: .orange)
+                case .error(let message):
+                    liveBanner(message.isEmpty ? "The capture failed" : message,
+                               icon: "exclamationmark.triangle.fill", tint: .red)
+                case .idle, .review:
+                    EmptyView()
+                }
+            }
+            .allowsHitTesting(false)
+            .animation(.easeOut(duration: 0.2), value: booth.live)
+        }
+    }
+
+    private func liveBanner(_ text: String, icon: String, tint: Color) -> some View {
+        Label(text, systemImage: icon)
+            .font(.title.bold()).foregroundStyle(tint)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 28).padding(.vertical, 18)
+            .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 22))
+            .padding(40)
+    }
+
+    // MARK: - kiosk lock
+    private func open(_ d: Locked) {
+        // Settings stays reachable while the booth is down: the PIN is checked by
+        // the booth, and the booth address is exactly what needs fixing then.
+        let free = booth.kioskUnlocked || (d == .settings && booth.status == nil)
+        if free { present(d) } else { pinFor = d }
+    }
+
+    private func present(_ d: Locked) {
+        switch d {
+        case .gallery:  showGallery = true
+        case .tune:     showTune = true
+        case .admin:    showAdmin = true
+        case .settings: showSettings = true
+        }
     }
 
     // MARK: - pieces
@@ -146,7 +252,7 @@ struct BoothView: View {
             .padding(.horizontal, 12).padding(.vertical, 8)
             .background(state.2.opacity(0.85))
             .clipShape(Capsule())
-            .onTapGesture { if booth.status == nil { showSettings = true } }
+            .onTapGesture { if booth.status == nil { open(.settings) } }
     }
 
     private var galleryButton: some View {
@@ -165,20 +271,43 @@ struct BoothView: View {
     }
 
     // MARK: - actions
+    private func shutterTap() async {
+        guard canCancel else { await shoot(); return }
+        // during the countdown the shutter is a stop button (same as the remote's)
+        if await booth.cancelCapture() == false {
+            toast = ToastMessage(text: "Too late to cancel — the photo is being taken.")
+        }
+    }
+
     private func shoot() async {
         triggering = true
-        _ = await booth.trigger()
-        try? await Task.sleep(for: .seconds(6))     // countdown + capture + process
-        // Poll until the session actually ends (processing/review can outlast the
-        // 6s guess; the watchdog only refreshes every ~12s, which left the shutter
-        // stuck on "busy" long after the capture finished).
-        for _ in 0..<15 {
-            await booth.refresh()
-            if booth.status?.busy != true { break }
-            try? await Task.sleep(for: .seconds(2))
+        defer { triggering = false }
+        switch await booth.trigger() {
+        case .unreachable:
+            // Used to be ignored: the shutter spun for 6s+ and came back as if
+            // a photo had been taken.
+            toast = ToastMessage(text: "Couldn't reach the booth — no photo was started.", kind: .error)
+        case .busy:
+            toast = ToastMessage(text: "The booth is already taking a photo.")
+        case .started:
+            if booth.liveConnected {
+                // /ws drives the countdown, the shutter state and the thumbnail from
+                // here. Hold the shutter only until the session shows up there.
+                for _ in 0..<20 where !booth.live.isActive {
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                return
+            }
+            // No event stream (older booth, or it just dropped): estimate, then poll
+            // until the session actually ends.
+            try? await Task.sleep(for: .seconds(6))     // countdown + capture + process
+            for _ in 0..<15 {
+                await booth.refresh()
+                if booth.status?.busy != true { break }
+                try? await Task.sleep(for: .seconds(2))
+            }
+            await loadThumb()
         }
-        await loadThumb()
-        triggering = false
     }
     /// "Reconnect" used to be silent — you tapped it and nothing visibly happened,
     /// so staff tapped it repeatedly. Say what the outcome was.
@@ -201,11 +330,17 @@ struct BoothView: View {
 /// iOS-camera-style round shutter.
 struct ShutterButton: View {
     let busy: Bool
+    var cancel = false          // counting down: tap to stop
     var body: some View {
         ZStack {
             Circle().stroke(.white, lineWidth: 5).frame(width: 82, height: 82)
-            Circle().fill(busy ? .gray : .white).frame(width: 66, height: 66)
-            if busy { ProgressView().tint(.black) }
+            Circle().fill(cancel ? .red : busy ? .gray : .white).frame(width: 66, height: 66)
+            if cancel {
+                RoundedRectangle(cornerRadius: 5).fill(.white).frame(width: 24, height: 24)
+            } else if busy {
+                ProgressView().tint(.black)
+            }
         }
+        .accessibilityLabel(cancel ? "Cancel countdown" : busy ? "Booth busy" : "Take photo")
     }
 }
