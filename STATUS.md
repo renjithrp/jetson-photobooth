@@ -179,8 +179,10 @@ off the phone like any app.)
   freezing while the status pill stays green.
 
 ## Key changes (2026-12-11 session)
-iPad app only — **no booth-side change, nothing deployed, no TestFlight upload** (bump
-`CURRENT_PROJECT_VERSION` past 3 before the next one). Live `/ws` session state with
+iPad app only — **no booth-side change, nothing deployed**. Build number is now 4 and
+a release archive of it built cleanly, but it is **not uploaded to TestFlight yet**: the
+Xcode account on the dev Mac has no App Store Connect access for the team, and the API
+key (`~/.appstoreconnect/private_keys/AuthKey_B3CSP7N3NK.p8`) needs its issuer ID. Live `/ws` session state with
 on-screen countdown + cancel; shutter failures reported; kiosk lock; real logout and PIN
 feedback; guests no longer see raw system error text from a failed selfie search; photo
 downloads/auto-save/zoom viewer go through a session that trusts the *current* booth host
