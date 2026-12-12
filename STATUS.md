@@ -125,8 +125,8 @@ Snapshot as of **2026-08-15**. Live booth: `pb@192.168.86.30` (LAN), app at `/op
   then "Connected"; finish with a test capture, then remove the drop-in / replug USB.
 
 ## iPad app (kiosk tablet)
-**On TestFlight since 2026-08-28**: 1.0 (build 1), uploaded via `xcrun altool` with the
-App Store Connect API key; `ITSAppUsesNonExemptEncryption=false` is declared so builds
+**On TestFlight since 2026-08-28** (build 1); latest upload **1.0 (build 4), 2026-12-11**,
+with the App Store Connect API key; `ITSAppUsesNonExemptEncryption=false` is declared so builds
 don't stall on export compliance. Bump `CURRENT_PROJECT_VERSION` in `ios/project.yml`
 for every further upload. ⚠ The app is inert without a booth on the same Wi-Fi — an
 external tester (or a Beta App reviewer) just sees "Can't reach the booth".
@@ -179,10 +179,9 @@ off the phone like any app.)
   freezing while the status pill stays green.
 
 ## Key changes (2026-12-11 session)
-iPad app only — **no booth-side change, nothing deployed**. Build number is now 4 and
-a release archive of it built cleanly, but it is **not uploaded to TestFlight yet**: the
-Xcode account on the dev Mac has no App Store Connect access for the team, and the API
-key (`~/.appstoreconnect/private_keys/AuthKey_B3CSP7N3NK.p8`) needs its issuer ID. Live `/ws` session state with
+iPad app only — **no booth-side change, nothing deployed**. **1.0 (build 4) uploaded to
+TestFlight 2026-12-11** via `xcodebuild -exportArchive` (destination `upload`) with the
+App Store Connect API key — see `ios/README.md`. Live `/ws` session state with
 on-screen countdown + cancel; shutter failures reported; kiosk lock; real logout and PIN
 feedback; guests no longer see raw system error text from a failed selfie search; photo
 downloads/auto-save/zoom viewer go through a session that trusts the *current* booth host

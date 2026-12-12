@@ -118,6 +118,25 @@ xcodebuild test -project PhotoBooth.xcodeproj -scheme PhotoBooth \
   -destination 'platform=iOS Simulator,name=iPad Air 11-inch (M4)' CODE_SIGNING_ALLOWED=NO
 ```
 
+## TestFlight upload
+Bump `CURRENT_PROJECT_VERSION` in `project.yml`, then (the Xcode account on the dev Mac
+has no App Store Connect access, so the API key is required):
+
+```
+xcodegen generate
+xcodebuild archive -project PhotoBooth.xcodeproj -scheme PhotoBooth \
+  -destination 'generic/platform=iOS' -archivePath build/PhotoBooth.xcarchive \
+  -allowProvisioningUpdates
+xcodebuild -exportArchive -archivePath build/PhotoBooth.xcarchive \
+  -exportOptionsPlist ExportOptions.plist -exportPath build/export -allowProvisioningUpdates \
+  -authenticationKeyPath ~/.appstoreconnect/private_keys/AuthKey_<KEY_ID>.p8 \
+  -authenticationKeyID <KEY_ID> -authenticationKeyIssuerID <ISSUER_UUID>
+```
+
+`ExportOptions.plist`: `method` = `app-store-connect`, `destination` = `upload`,
+`teamID` = `J6QU4CTJD7`, `signingStyle` = `automatic`. The issuer ID is the UUID above
+the key table in App Store Connect → Users and Access → Integrations (not a Key ID).
+
 ## App icon
 `PhotoBooth/Assets.xcassets/AppIcon.appiconset/` holds a single opaque 1024px icon
 (iOS derives the rest). It is generated from the booth artwork by
