@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import subprocess
 import time
 from datetime import datetime
@@ -13,6 +14,8 @@ import qrcode
 from . import config, processing, uploaders
 from .camera import CaptureError, daemon_capture, daemon_prefocus, make_camera
 from .events import bus
+
+log = logging.getLogger("booth.capture")
 
 # Hold captures until the system clock is sane. After a cold boot the Jetson's
 # clock starts at the 1970 epoch until NTP syncs; capturing in that window
@@ -76,6 +79,7 @@ class CaptureService:
         countdown would keep re-triggering and cancel the photo the guest asked for.
         """
         if source == "arduino" and self._counting:
+            log.info("trigger from %s during the countdown -> cancelling it", source)
             self._cancel.set()
             return
         self._spawn(self.run_session(source))
@@ -92,12 +96,18 @@ class CaptureService:
 
     def _cancel_if_running(self) -> None:
         if self._busy.locked():
+            log.info("cancel requested -> stopping the running session")
             self._cancel.set()
 
     async def run_session(self, source: str = "manual") -> None:
         if self._busy.locked():
-            return  # already running a session
+            log.info("trigger from %s ignored: a session is already running", source)
+            return
         async with self._busy:
+            # Every session records who started it. Without this a booth firing by
+            # itself left no trace of which trigger (button, gesture, iPad, kiosk)
+            # was responsible.
+            log.info("session started by %s", source)
             self._cancel.clear()
             try:
                 await self._session(source)

@@ -196,6 +196,12 @@ class ArduinoTrigger(_BaseTrigger):
                         if self.on_print:
                             self.on_print("arduino")
                         continue
+                    if line.startswith("NOISE"):
+                        # The board filtered out input spikes (RF interference, a
+                        # loose wire). Not a press — but worth seeing in the log,
+                        # since unfiltered these were phantom photos.
+                        print(f"[trigger:arduino] board filtered input noise: {line}")
+                        continue
                     if token and line != token:
                         # Say what arrived. Silently dropping it made a board sending
                         # the WRONG text indistinguishable from one sending nothing at
@@ -211,6 +217,7 @@ class ArduinoTrigger(_BaseTrigger):
                     if (now - last_fire) * 1000 < self.t.arduino_debounce_ms:
                         continue
                     last_fire = now
+                    print(f"[trigger:arduino] {token or line} received on {port}")
                     self.on_trigger("arduino")
             except Exception as e:
                 print(f"[trigger:arduino] serial error on {port} ({e}); reconnecting")

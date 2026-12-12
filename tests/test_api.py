@@ -217,6 +217,64 @@ def test_only_the_button_cancels_a_running_countdown(monkeypatch):
         service._cancel.clear()
 
 
+def test_triggers_are_logged_with_their_source(monkeypatch, caplog):
+    """A booth that fires by itself must leave a trace of which trigger did it."""
+    import asyncio
+    import logging
+    from backend.main import service
+    monkeypatch.setattr(service, "_spawn", lambda coro: coro.close())
+    caplog.set_level(logging.INFO, logger="booth.capture")
+
+    service._counting = True
+    service._cancel.clear()
+    try:
+        service._dispatch("arduino")
+    finally:
+        service._counting = False
+        service._cancel.clear()
+    assert "trigger from arduino during the countdown" in caplog.text
+
+    async def refused():
+        async with service._busy:                  # a session is already running
+            await service.run_session("gesture")
+    asyncio.run(refused())
+    assert "trigger from gesture ignored" in caplog.text
+
+
+def test_arduino_trigger_logs_presses_and_board_noise(monkeypatch, capsys):
+    """TRIG fires and says so; a NOISE report from the board is logged, not fired."""
+    import sys
+    import types
+    from backend import config
+    from backend.triggers import ArduinoTrigger
+
+    fired = []
+    trig = ArduinoTrigger(fired.append, config.load())
+
+    class FakeSerial:
+        def __init__(self, *a, **k):
+            self.lines = [b"READY\n", b"NOISE 7\n", b"TRIG\n"]
+        def readline(self):
+            if self.lines:
+                return self.lines.pop(0)
+            trig._stop.set()
+            return b""
+        def close(self):
+            pass
+
+    fake = types.ModuleType("serial")
+    fake.Serial = FakeSerial
+    monkeypatch.setitem(sys.modules, "serial", fake)
+    monkeypatch.setattr(trig, "_find_port", lambda: "/dev/ttyFAKE")
+    monkeypatch.setattr("backend.triggers.time.sleep", lambda s: None)
+    trig.run()
+
+    out = capsys.readouterr().out
+    assert fired == ["arduino"]
+    assert "TRIG received on /dev/ttyFAKE" in out
+    assert "board filtered input noise: NOISE 7" in out
+
+
 def test_health(client):
     j = client.get("/api/system/info").json()
     assert "version" in j and "disk" in j and "camera" in j

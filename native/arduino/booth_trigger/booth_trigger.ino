@@ -17,32 +17,53 @@
 const int PIN_CAPTURE = 2;
 const int PIN_PRINT   = 3;
 const int PIN_LED     = 13;
-const unsigned long DEBOUNCE_MS = 40;   // host also debounces; this is the local edge filter
+// A level has to HOLD this long before it counts. (This used to be an edge
+// rate-limit, which let a single 5 ms spike through as a press — see the ESP32-S3
+// sketch, where that took photos by itself.)
+const unsigned long STABLE_MS = 50;
 
-int lastCap = HIGH, lastPrn = HIGH;
-unsigned long tCap = 0, tPrn = 0;
+struct Button {
+  int pin;
+  const char *msg;
+  int stable;             // debounced level
+  int candidate;          // level seen at the last poll
+  unsigned long since;    // when `candidate` was first seen
+};
+Button capBtn = { PIN_CAPTURE, "TRIG",  HIGH, HIGH, 0 };
+Button prnBtn = { PIN_PRINT,   "PRINT", HIGH, HIGH, 0 };
 
 void setup() {
   Serial.begin(115200);
+  Serial.setTimeout(20);                // a partial host line must not stall polling
   pinMode(PIN_CAPTURE, INPUT_PULLUP);
   pinMode(PIN_PRINT,   INPUT_PULLUP);
   pinMode(PIN_LED, OUTPUT);
   digitalWrite(PIN_LED, HIGH);          // ready
+  delay(50);
+  // Start from what the pins really read. Assuming HIGH turned a button held (or a
+  // line low) at power-up into a phantom press.
+  capBtn.stable = capBtn.candidate = digitalRead(PIN_CAPTURE);
+  prnBtn.stable = prnBtn.candidate = digitalRead(PIN_PRINT);
   Serial.println("READY");
 }
 
-void handleButton(int pin, int &last, unsigned long &t, const char *msg) {
-  int v = digitalRead(pin);
-  if (v != last && (millis() - t) > DEBOUNCE_MS) {
-    t = millis();
-    if (v == LOW) Serial.println(msg);  // fire on press (LOW = pressed with pull-up)
-    last = v;
+void handleButton(Button &b) {
+  int v = digitalRead(b.pin);
+  unsigned long now = millis();
+  if (v != b.candidate) {
+    b.candidate = v;
+    b.since = now;
+    return;
+  }
+  if (v != b.stable && (now - b.since) >= STABLE_MS) {
+    b.stable = v;
+    if (v == LOW) Serial.println(b.msg);  // fire on press (LOW = pressed with pull-up)
   }
 }
 
 void loop() {
-  handleButton(PIN_CAPTURE, lastCap, tCap, "TRIG");
-  handleButton(PIN_PRINT,   lastPrn, tPrn, "PRINT");
+  handleButton(capBtn);
+  handleButton(prnBtn);
 
   // optional host -> device commands (LED control)
   if (Serial.available()) {
