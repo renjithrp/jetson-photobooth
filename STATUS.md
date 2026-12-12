@@ -125,7 +125,7 @@ Snapshot as of **2026-08-15**. Live booth: `pb@192.168.86.26` on 2026-12-12 (LAN
   then "Connected"; finish with a test capture, then remove the drop-in / replug USB.
 
 ## iPad app (kiosk tablet)
-**On TestFlight since 2026-08-28** (build 1); latest upload **1.0 (build 5), 2026-12-11**,
+**On TestFlight since 2026-08-28** (build 1); latest upload **1.0 (build 6), 2026-12-12**,
 with the App Store Connect API key; `ITSAppUsesNonExemptEncryption=false` is declared so builds
 don't stall on export compliance. Bump `CURRENT_PROJECT_VERSION` in `ios/project.yml`
 for every further upload. ⚠ The app is inert without a booth on the same Wi-Fi — an
@@ -248,8 +248,9 @@ captured while it misfired, so RF noise on the receiver is the likely cause, not
   - To redo after a daemon change: `./deploy/deploy.sh pb@<ip>`, then on the booth
     `CRSDK=/opt/CrSDK bash /opt/photobooth/native/build.sh` and
     `sudo systemctl restart photobooth-camera`.
-- **iPad app: "Camera exposure" in the menu (Booth setup) — in the repo, not in a
-  TestFlight build yet (build 5 predates it).** `ios/PhotoBooth/ExposureView.swift`: a
+- **iPad app: "Camera exposure" in the menu (Booth setup) — uploaded to TestFlight as
+  1.0 (build 6) at 07:45 on 2026-12-12** (upload accepted; Apple's processing not
+  confirmed). `ios/PhotoBooth/ExposureView.swift`: a
   half-height sheet over the live view with pickers for shutter speed / aperture / ISO
   and the same meter scale; uses the booth's `/api/camera/exposure`, behind the admin
   PIN. Checked in the iPad simulator against a local mock booth (PIN, open, change ISO
