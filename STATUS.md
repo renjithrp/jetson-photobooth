@@ -125,7 +125,7 @@ Snapshot as of **2026-08-15**. Live booth: `pb@192.168.86.26` on 2026-12-12 (LAN
   then "Connected"; finish with a test capture, then remove the drop-in / replug USB.
 
 ## iPad app (kiosk tablet)
-**On TestFlight since 2026-08-28** (build 1); latest upload **1.0 (build 6), 2026-12-12**,
+**On TestFlight since 2026-08-28** (build 1); latest upload **1.0 (build 8), 2026-12-12**,
 with the App Store Connect API key; `ITSAppUsesNonExemptEncryption=false` is declared so builds
 don't stall on export compliance. Bump `CURRENT_PROJECT_VERSION` in `ios/project.yml`
 for every further upload. ⚠ The app is inert without a booth on the same Wi-Fi — an
@@ -256,6 +256,48 @@ captured while it misfired, so RF noise on the receiver is the likely cause, not
   PIN. Checked in the iPad simulator against a local mock booth (PIN, open, change ISO
   and aperture, meter follows, change survives the next poll); not run against the
   real booth or on a physical iPad. 4 new unit tests (28 total).
+- **Auto-tune sharpness — deployed to the booth 08:01 and uploaded to TestFlight as
+  1.0 (build 7) 08:03 on 2026-12-12 (Apple's processing not confirmed); no tuning run
+  has been done on the booth yet.**
+  A button in the admin console's "Camera exposure" card and in the iPad exposure sheet.
+  - `backend/autotune.py`: with the dial on M, fixes the shutter at 1/125, steps the
+    aperture through about f/2.8–f/11, raises ISO by exactly the light each stop
+    loses (so the picture stays as bright as when it started — set a good exposure
+    first), takes one test photo per aperture, and measures fine detail on the
+    softest face and on the most detailed quarter of the background. Picks the widest
+    aperture within 15% of the sharpest for both, among those the available ISO can
+    light; otherwise the best it can light, with a note saying what is missing.
+    Restores the camera on failure or Stop; "Restore previous settings" afterwards.
+  - Test photos go to a temp folder and are deleted (never in the gallery or cloud).
+    The run holds the session lock, so triggers are ignored while it runs.
+  - Routes: `GET`/`POST /api/camera/autotune`, `POST …/cancel`, `POST …/restore`
+    (admin only). `faces.py` gained `face_boxes()`; with face grouping off the centre
+    of the frame stands in for the people.
+  - Checked only against the simulated camera (`MockRig`): 21 tests, the admin page in
+    a browser, the iPad sheet in the simulator. **Never run on the real A7R IV** — the
+    sharpness thresholds, the effect of ISO noise on the measurement, and timing with
+    26 MP downloads are unproven. With the lens fitted on 2026-12-12 the aperture is
+    locked, so it can only test f/1.4 and advise.
+  - Limits: measures fine detail, so a plain backdrop cannot be judged (it says so);
+    continuous light only — a flash is not accounted for in the ISO arithmetic.
+- **iPad app: idle slideshow + Photos album — uploaded to TestFlight as 1.0 (build 8)
+  at 08:29 on 2026-12-12 (Apple's processing not confirmed).**
+  - Slideshow (`ios/PhotoBooth/Slideshow.swift`): after no touch on the bare booth
+    screen for the chosen time (30 s–5 min, default 1 min) the 40 most recent photos
+    play full screen, 6 s each, decoded at screen size. A touch, or a session started
+    by gesture/remote, brings the live view back. Settings → Slideshow (on by
+    default). It shows everyone's recent photos even with the gallery PIN-locked.
+  - Album: auto-saved photos now go into a Photos album named in Settings → Photos
+    ("PhotoBooth" by default, created if missing; rename it to start a new
+    collection; empty = library only). Needs FULL Photos access
+    (`NSPhotoLibraryUsageDescription` added) — iOS will ask again on the first save;
+    with add-only access photos still save, just not into the album.
+  - Screen lock: the app already disables auto-lock while it is in front
+    (`isIdleTimerDisabled`, since before build 4); nothing changed there.
+  - Checked in the iPad simulator against a local mock booth: slideshow starts when
+    idle, a tap ends it, a remotely started session ends it; new photos landed in a
+    "PhotoBooth" album and, after renaming, in a second album. 35 unit tests pass.
+    Not tried on a physical iPad (the real permission prompt included).
 - Side finding: the Jetson boots with its clock at 1969 until NTP syncs (no RTC
   battery), so the first journal lines of a boot carry that date.
 
