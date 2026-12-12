@@ -381,6 +381,21 @@
           <div id="expError" class="exp-note" style="display:none"></div>
         </div>
       </div>
+      <div class="subhead">Auto-tune sharpness</div>
+      <div class="sub" style="margin-bottom:.6rem">Finds the aperture at which both the people and
+        the background are sharp. First set an exposure that looks right above, and have someone
+        stand where guests will stand. It takes about five test photos (under a minute); they are
+        deleted afterwards and no session can start while it runs. The picture stays as bright as
+        it is now.</div>
+      <div style="display:flex;gap:.5rem;flex-wrap:wrap;align-items:center">
+        <button class="btn" id="tuneStart" onclick="startTune()">Auto-tune sharpness</button>
+        <button class="btn btn-ghost" id="tuneCancel" onclick="cancelTune()" style="display:none">Stop</button>
+        <button class="btn btn-ghost" id="tuneRestore" onclick="restoreTune()" style="display:none">Restore previous settings</button>
+        <span id="tuneStep" style="font-size:.85rem;color:#475569"></span>
+      </div>
+      <div id="tuneBar" style="display:none;height:6px;background:#e2e8f0;border-radius:999px;margin-top:.6rem;overflow:hidden">
+        <div id="tuneFill" style="height:100%;width:0;background:var(--teal2);transition:width .3s"></div></div>
+      <div id="tuneResult" style="margin-top:.7rem"></div>
     </div>
     <div class="card"><h2><svg class="ic"><use href="#i-cam"/></svg> Camera</h2>
       <div class="grid2">
@@ -1157,11 +1172,12 @@ function startExposure(){
   img.src="/api/preview/stream?t="+Date.now();
   refreshExposure();
   expTimer=setInterval(refreshExposure, 1500);
+  pollTune();
 }
 function stopExposure(){
   // same reason as stopZonePreview(): a hidden <img> must not hold the stream open
   if(!expOn) return; expOn=false;
-  clearInterval(expTimer); expTimer=null;
+  clearInterval(expTimer); expTimer=null; clearTimeout(tuneTimer);
   const img=$("#expPreview"); img.onerror=null; img.removeAttribute("src");
 }
 async function refreshExposure(){
@@ -1213,6 +1229,61 @@ function renderExposure(d){
         (Math.abs(m.ev)<0.5 ? "about right." : m.ev<0 ? "the picture is on the dark side." : "the picture is on the bright side.")
       : "The camera sets the exposure itself in this mode; this is the compensation applied.";
   }
+}
+/* ---- auto-tune sharpness ---- */
+let tuneTimer=null;
+async function tunePost(path){
+  try{ return await (await fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"})).json(); }
+  catch(e){ return {ok:false,error:"Couldn't reach the booth."}; }
+}
+async function startTune(){
+  $("#tuneStart").disabled=true;
+  const r=await tunePost("/api/camera/autotune");
+  if(!r.ok){ toast(r.error||r.detail||"Could not start", true); $("#tuneStart").disabled=false; return; }
+  renderTune(r); pollTune();
+}
+async function cancelTune(){ $("#tuneCancel").disabled=true; await tunePost("/api/camera/autotune/cancel"); }
+async function restoreTune(){
+  const r=await tunePost("/api/camera/autotune/restore");
+  toast(r.ok?"Previous settings restored ✓":(r.error||"Restore failed"), !r.ok);
+  expSig=""; refreshExposure(); pollTune();
+}
+async function pollTune(){
+  clearTimeout(tuneTimer);
+  if(!expOn) return;
+  let st;
+  try{ st=await (await fetch("/api/camera/autotune")).json(); }catch(e){ st=null; }
+  if(st){ renderTune(st); if(st.status==="running"){ tuneTimer=setTimeout(pollTune, 700); return; }
+          expSig=""; refreshExposure(); }
+  else tuneTimer=setTimeout(pollTune, 2000);
+}
+function renderTune(st){
+  const run=st.status==="running";
+  $("#tuneStart").disabled=run;
+  $("#tuneCancel").style.display=run?"":"none"; $("#tuneCancel").disabled=false;
+  $("#tuneRestore").style.display=(st.status==="done"&&st.can_restore)?"":"none";
+  $("#tuneBar").style.display=run?"":"none";
+  $("#tuneStep").textContent=run?(st.step||"")+"…":"";
+  if(run){ $("#tuneFill").style.width=Math.round(100*(st.done||0)/(st.total||1))+"%"; return; }
+  const out=$("#tuneResult");
+  if(st.status==="failed"||st.status==="cancelled"){
+    out.innerHTML=`<div class="exp-note">${esc(st.message||"")}</div>`; return; }
+  if(st.status!=="done"){ out.innerHTML=""; return; }
+  const pct=v=>v==null?"–":Math.round(v*100)+"%";
+  const c=st.chosen, p=st.previous;
+  out.innerHTML=`
+    <div style="font-size:.9rem;color:#0f172a"><b>${st.changed?"Now set to":"Kept at"} ${esc(c.aperture)} · ${esc(c.shutter)} · ${esc(c.iso)}</b>
+      ${st.changed?`<span style="color:#64748b"> (was ${esc(p.aperture)} · ${esc(p.shutter)} · ${esc(p.iso)})</span>`:""}</div>
+    ${(st.notes||[]).map(n=>`<div class="exp-note">${esc(n)}</div>`).join("")}
+    <table style="width:100%;font-size:.82rem;margin-top:.6rem;border-collapse:collapse;font-variant-numeric:tabular-nums">
+      <tr style="color:#64748b;text-align:left"><th style="padding:.3rem .4rem">Aperture</th><th>ISO used</th>
+        <th>Faces sharp</th><th>Background sharp</th><th>Light</th></tr>
+      ${st.rows.map(r=>`<tr style="border-top:1px solid #eef2f6;${r.chosen?"background:#f0fdfa;font-weight:700":""}">
+        <td style="padding:.35rem .4rem">${esc(r.aperture)}${r.chosen?" ✓":""}</td><td>${esc(r.iso_label)}</td>
+        <td>${pct(r.face)}</td><td>${pct(r.bg)}</td>
+        <td>${r.short>0.34?`${r.short.toFixed(1)} stops too dark`:"enough"}</td></tr>`).join("")}
+    </table>
+    <div class="t-sub" style="font-size:.75rem;color:#94a3b8;margin-top:.35rem">Sharpness is relative to the sharpest test photo. The widest aperture that reaches 85% for both, within the available light, is chosen.</div>`;
 }
 function buildExpScale(){
   const sc=$("#expScale"); if(!sc || sc.dataset.built) return; sc.dataset.built="1";

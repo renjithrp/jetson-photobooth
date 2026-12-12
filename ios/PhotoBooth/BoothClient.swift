@@ -300,6 +300,13 @@ final class BoothClient: ObservableObject {
         return await post("/api/camera/exposure", body: Body(prop: prop, value: value))
     }
 
+    // MARK: - auto-tune sharpness (admin)
+    private struct Empty: Encodable {}
+    func autotune() async -> AutoTuneState? { await get("/api/camera/autotune") }
+    func autotuneStart() async -> AutoTuneState? { await post("/api/camera/autotune", body: Empty()) }
+    func autotuneCancel() async -> AutoTuneState? { await post("/api/camera/autotune/cancel", body: Empty()) }
+    func autotuneRestore() async -> AutoTuneState? { await post("/api/camera/autotune/restore", body: Empty()) }
+
     func triggerConfig() async -> TriggerConfig? {
         struct S: Decodable { let trigger: TriggerConfig }
         return (await get("/api/settings") as S?)?.trigger

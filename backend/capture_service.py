@@ -58,6 +58,12 @@ class CaptureService:
     def busy(self) -> bool:
         return self._busy.locked()
 
+    def exclusive(self) -> asyncio.Lock:
+        """The session lock, for work that must own the camera (auto-tune takes test
+        photos): `async with service.exclusive():` makes every trigger that arrives
+        meanwhile get the usual "a session is already running" treatment."""
+        return self._busy
+
     def _spawn(self, coro) -> None:
         task = asyncio.create_task(coro)
         self._tasks.add(task)

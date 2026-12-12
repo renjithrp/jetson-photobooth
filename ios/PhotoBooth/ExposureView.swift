@@ -27,6 +27,51 @@ struct ExposureState: Decodable, Equatable {
     var preview_effect: String? = nil
 }
 
+/// GET /api/camera/autotune — progress and result of the booth's aperture sweep.
+struct AutoTuneState: Decodable, Equatable {
+    struct Settings: Decodable, Equatable {
+        let aperture: String; let shutter: String; let iso: String
+        var line: String { "\(aperture) · \(shutter) · \(iso)" }
+    }
+    struct Row: Decodable, Equatable, Identifiable {
+        let aperture: String
+        let iso_label: String
+        let face: Double
+        var bg: Double? = nil            // nil: plain backdrop, nothing to measure
+        let short: Double                // stops too dark at the highest ISO
+        let chosen: Bool
+        var id: String { aperture }
+
+        /// "Faces 100% · background 85%" (+ a light warning), relative to the sharpest photo.
+        var summary: String {
+            var t = "Faces \(Self.pct(face)) · background \(bg.map(Self.pct) ?? "–")"
+            if short > 0.34 { t += String(format: " · %.1f stops too dark", short) }
+            return t
+        }
+        static func pct(_ v: Double) -> String { "\(Int((v * 100).rounded()))%" }
+    }
+
+    var ok: Bool? = nil                  // only on the start / restore replies
+    var error: String? = nil
+    var status: String? = nil            // idle | running | done | failed | cancelled
+    var step: String? = nil
+    var done: Int? = nil
+    var total: Int? = nil
+    var message: String? = nil
+    var chosen: Settings? = nil
+    var previous: Settings? = nil
+    var rows: [Row]? = nil
+    var notes: [String]? = nil
+    var changed: Bool? = nil
+    var can_restore: Bool? = nil
+
+    var isRunning: Bool { status == "running" }
+    var progress: Double {
+        guard let done, let total, total > 0 else { return 0 }
+        return min(1, Double(done) / Double(total))
+    }
+}
+
 /// Pure presentation rules for the meter, kept out of the view so they can be tested.
 enum ExposureMeter {
     static let range = 3.0                       // the scale runs -3 … +3 EV
@@ -67,6 +112,8 @@ struct ExposureView: View {
     @State private var state: ExposureState?
     @State private var problem: String?
     @State private var setting: String?          // key of the control being changed
+    @State private var tune: AutoTuneState?
+    @State private var tuneBusy = false          // a start / stop / restore request is out
 
     var body: some View {
         NavigationStack {
@@ -107,6 +154,7 @@ struct ExposureView: View {
                 Section { HStack { ProgressView(); Text("Reading the camera…").foregroundStyle(.secondary) } }
             }
             if let p = problem { note(p) }
+            if state?.controls != nil { tuneSection }
         }
     }
 
@@ -118,7 +166,7 @@ struct ExposureView: View {
                 set: { v in Task { await change(c.key, to: v) } })) {
                 ForEach(c.options, id: \.self) { o in Text(o.label).tag(o.value) }
             }
-            .disabled(setting != nil)
+            .disabled(setting != nil || tune?.isRunning == true)
         } else {
             LabeledContent(c.title) {
                 VStack(alignment: .trailing, spacing: 2) {
@@ -137,6 +185,77 @@ struct ExposureView: View {
         }
     }
 
+    // MARK: - auto-tune sharpness
+
+    private var tuneSection: some View {
+        Section {
+            if tune?.isRunning == true {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text((tune?.step ?? "Working") + "…").font(.subheadline)
+                    ProgressView(value: tune?.progress ?? 0)
+                }
+                Button("Stop", role: .destructive) { Task { await tuneAction { await booth.autotuneCancel() } } }
+                    .disabled(tuneBusy)
+            } else {
+                Button {
+                    Task { await tuneAction { await booth.autotuneStart() } }
+                } label: { Label("Auto-tune sharpness", systemImage: "wand.and.stars") }
+                    .disabled(tuneBusy || setting != nil)
+            }
+            if let t = tune, !t.isRunning {
+                if let m = t.message, t.status == "failed" || t.status == "cancelled" {
+                    Label(m, systemImage: "exclamationmark.triangle")
+                        .font(.footnote).foregroundStyle(.orange)
+                }
+                if t.status == "done", let c = t.chosen {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text((t.changed == true ? "Now set to " : "Kept at ") + c.line).font(.headline)
+                        if t.changed == true, let p = t.previous {
+                            Text("was " + p.line).font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    ForEach(t.notes ?? [], id: \.self) { n in
+                        Label(n, systemImage: "exclamationmark.triangle")
+                            .font(.footnote).foregroundStyle(.orange)
+                    }
+                    ForEach(t.rows ?? []) { r in
+                        HStack {
+                            Image(systemName: r.chosen ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(r.chosen ? Color.accentColor : Color.secondary.opacity(0.4))
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("\(r.aperture) · \(r.iso_label)")
+                                    .fontWeight(r.chosen ? .semibold : .regular)
+                                Text(r.summary).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                    if t.can_restore == true {
+                        Button("Restore previous settings") {
+                            Task { await tuneAction { await booth.autotuneRestore() } }
+                        }.disabled(tuneBusy)
+                    }
+                }
+            }
+        } header: {
+            Text("Auto-tune sharpness")
+        } footer: {
+            Text("Finds the aperture at which both the people and the background are sharp. Set an exposure that looks right first, and have someone stand where guests will stand. It takes about five test photos; they are deleted afterwards and no session can start while it runs.")
+        }
+    }
+
+    /// Send a start / stop / restore, show a refusal, then pick up the new state.
+    private func tuneAction(_ call: () async -> AutoTuneState?) async {
+        tuneBusy = true
+        let r = await call()
+        if r == nil { problem = "Couldn't reach the booth." }
+        else if r?.ok == false { problem = r?.error ?? "The booth refused that." }
+        else { problem = nil }
+        if let t = await booth.autotune() { tune = t }
+        take(await booth.exposure())
+        tuneBusy = false
+    }
+
     // MARK: - load / change
 
     /// Refresh every 1.5 s while the sheet is open (the meter moves with the scene).
@@ -144,7 +263,9 @@ struct ExposureView: View {
         guard booth.isAdmin else { return }
         while !Task.isCancelled {
             if setting == nil { take(await booth.exposure()) }
-            try? await Task.sleep(for: .milliseconds(1500))
+            if !tuneBusy, let t = await booth.autotune() { tune = t }
+            // follow a running tune closely; otherwise the meter's pace is enough
+            try? await Task.sleep(for: .milliseconds(tune?.isRunning == true ? 700 : 1500))
         }
     }
 

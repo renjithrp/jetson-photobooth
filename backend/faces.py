@@ -111,6 +111,9 @@ class FaceEngine:
     def embed_image(self, path) -> list:
         raise NotImplementedError
 
+    def face_boxes(self, path) -> list:
+        return []
+
     def providers(self) -> list[str]:
         return []
 
@@ -160,6 +163,24 @@ class InsightFaceEngine(FaceEngine):
 
     def providers(self) -> list[str]:
         return self._providers
+
+    def face_boxes(self, path) -> list:
+        """Face boxes in the photo as (x1, y1, x2, y2) fractions of its size.
+        Detection only — used by auto-tune to know where the people are."""
+        self._ensure()
+        import cv2
+
+        img = cv2.imread(str(path))
+        if img is None:
+            return []
+        h, w = img.shape[:2]
+        out = []
+        for fc in self._app.get(img):
+            x1, y1, x2, y2 = [float(v) for v in fc.bbox]
+            if (x2 - x1) < self.min_face or (y2 - y1) < self.min_face:
+                continue
+            out.append((max(0.0, x1 / w), max(0.0, y1 / h), min(1.0, x2 / w), min(1.0, y2 / h)))
+        return out
 
     def embed_image(self, path) -> list:
         self._ensure()

@@ -32,7 +32,7 @@ from fastapi.responses import (FileResponse, HTMLResponse, RedirectResponse,
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
-from . import (exposure, auth, config, consent, face_index, faces, gestures, liveview, printing,
+from . import (autotune, exposure, auth, config, consent, face_index, faces, gestures, liveview, printing,
                share, uploaders, wifi)
 from .sync import worker as sync_worker
 from .auth import require_auth
@@ -535,6 +535,57 @@ async def camera_exposure_set(body: dict, _: None = Depends(require_auth)) -> di
     if res.get("ok"):
         log.info("exposure: %s set to %s", prop, value)
     return res
+
+
+# ---- auto-tune sharpness (admin console) -----------------------------------
+def _tune_rig(s) -> autotune.Rig:
+    if exposure.uses_daemon(s):
+        return autotune.DaemonRig(s, make_face_engine(s))
+    return autotune.MockRig(delay=0.4)
+
+
+@app.get("/api/camera/autotune")
+async def camera_autotune_status(_: None = Depends(require_auth)) -> dict:
+    return autotune.job.public()
+
+
+@app.post("/api/camera/autotune")
+async def camera_autotune_start(_: None = Depends(require_auth)) -> dict:
+    """Start the aperture sweep. Holds the session lock for its whole run so no
+    trigger can start a photo session on top of the test shots."""
+    if service.busy:
+        return {"ok": False, "error": "The booth is taking a photo. Try again in a moment."}
+    if not autotune.job.begin():
+        return {"ok": False, "error": "Auto-tune is already running."}
+    rig = _tune_rig(config.load())
+
+    async def run() -> None:
+        async with service.exclusive():
+            log.info("auto-tune started")
+            await asyncio.get_running_loop().run_in_executor(None, autotune.job.run, rig)
+
+    task = asyncio.create_task(run())
+    _tune_tasks.add(task)
+    task.add_done_callback(_tune_tasks.discard)
+    return {"ok": True, **autotune.job.public()}
+
+
+@app.post("/api/camera/autotune/cancel")
+async def camera_autotune_cancel(_: None = Depends(require_auth)) -> dict:
+    autotune.job.cancel()
+    return {"ok": True}
+
+
+@app.post("/api/camera/autotune/restore")
+async def camera_autotune_restore(_: None = Depends(require_auth)) -> dict:
+    """Put the camera back on the settings it had before the last auto-tune."""
+    if service.busy:
+        return {"ok": False, "error": "The booth is busy."}
+    rig = _tune_rig(config.load())
+    return await asyncio.get_running_loop().run_in_executor(None, autotune.job.restore, rig)
+
+
+_tune_tasks: set = set()
 
 
 @app.post("/api/focus")

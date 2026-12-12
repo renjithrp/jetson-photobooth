@@ -216,6 +216,9 @@ class _MockCamera:
         f = p["fnumber"]["cur"] / 100
         num, den = p["shutter"]["cur"] >> 16, p["shutter"]["cur"] & 0xFFFF
         iso = 400 if p["iso"]["cur"] == _ISO_AUTO else p["iso"]["cur"]
+        if not den or not num or f <= 0 or iso <= 0:      # Bulb / nothing to meter
+            p["meter"]["cur"] = 0
+            return
         ev = (math.log2((num / den) / (1 / 125)) + math.log2(iso / 400)
               - 2 * math.log2(f / 4))
         p["meter"]["cur"] = int(round(max(-5, min(5, ev)) * 1000)) & 0xFFFF
