@@ -125,13 +125,19 @@ Snapshot as of **2026-08-15**. Live booth: `pb@192.168.86.30` (LAN), app at `/op
   then "Connected"; finish with a test capture, then remove the drop-in / replug USB.
 
 ## iPad app (kiosk tablet)
-**On TestFlight since 2026-08-28** (build 1); latest upload **1.0 (build 4), 2026-12-11**,
+**On TestFlight since 2026-08-28** (build 1); latest upload **1.0 (build 5), 2026-12-11**,
 with the App Store Connect API key; `ITSAppUsesNonExemptEncryption=false` is declared so builds
 don't stall on export compliance. Bump `CURRENT_PROJECT_VERSION` in `ios/project.yml`
 for every further upload. ⚠ The app is inert without a booth on the same Wi-Fi — an
 external tester (or a Beta App reviewer) just sees "Can't reach the booth".
 
-Native SwiftUI kiosk app in `ios/` — **iPad-only** (TARGETED_DEVICE_FAMILY=2). Source +
+⚠ **The builds are not actually iPad-only.** `project.yml` sets
+`TARGETED_DEVICE_FAMILY: "2"` at project level, but XcodeGen's target preset sets `"1,2"`
+at target level and wins, so the shipped app (build 5 checked; earlier builds were built
+the same way) declares iPhone + iPad. Move the setting under the target's `settings.base`
+to make it iPad-only for real.
+
+Native SwiftUI kiosk app in `ios/` — intended **iPad-only** (TARGETED_DEVICE_FAMILY=2). Source +
 XcodeGen spec; regenerate with `xcodegen generate`, build via `xcodebuild` — see
 `ios/README.md`. Installed on the iPad Air 11", dev-signed with team `J6QU4CTJD7`,
 bundle `com.renjithrp.photobooth`. (An early iPhone install from testing can be deleted
@@ -190,7 +196,7 @@ booth); auto-save forgets photos deleted from the booth and skips whatever is on
 booth at first run, whatever the count. New `PhotoBoothTests` unit-test target (18
 tests) — see `ios/README.md`. Verified in the iPad Air simulator against the local
 mock-camera backend; not yet run on the real iPad or booth.
-· **After build 4 (not in any TestFlight build yet):** fixed the Wi-Fi join loop. With
+· **1.0 (build 5) uploaded to TestFlight 2026-12-11** with the Wi-Fi join loop fix. With
 the booth hotspot out of range, the failed-join system alert came back every time it was
 dismissed (dismissing it re-activated the scene, which re-ran the join; the watchdog also
 re-joined every 12 s), so the app could not be used or left. The app now joins only when
