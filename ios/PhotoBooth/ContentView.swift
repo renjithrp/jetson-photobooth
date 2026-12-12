@@ -26,6 +26,9 @@ struct SettingsSheet: View {
     @AppStorage("wifiPass") private var wifiPass = "booth1234"
     @AppStorage("autoSyncPhotos") private var autoSync = true
     @AppStorage("kioskLock") private var kioskLock = true
+    @AppStorage(PhotoAlbum.key) private var photoAlbum = PhotoAlbum.defaultName
+    @AppStorage("slideshowOn") private var slideshowOn = true
+    @AppStorage("slideshowDelay") private var slideshowDelay = 60
 
     var body: some View {
         NavigationStack {
@@ -68,7 +71,31 @@ struct SettingsSheet: View {
                 }
                 Section("Photos") {
                     Toggle("Auto-save new photos to this iPad", isOn: $autoSync)
-                    Text("New booth photos are saved into the Photos app automatically (checked every 20s). Photos already on the booth when this is first turned on are skipped.")
+                    if autoSync {
+                        HStack {
+                            Text("Album")
+                            TextField("No album", text: $photoAlbum)
+                                .multilineTextAlignment(.trailing)
+                                .autocorrectionDisabled()
+                                .onChange(of: photoAlbum) { v in
+                                    let n = PhotoAlbum.normalized(v)
+                                    if n != v { photoAlbum = n }
+                                }
+                        }
+                    }
+                    Text("New booth photos are saved into the Photos app automatically (checked every 20s), into the album named here; it is created if it doesn't exist. Change the name to start a new collection, for example one per event. Leave it empty to save without an album. Photos already on the booth when auto-save is first turned on are skipped. The first save asks for full access to Photos, which an album needs.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Section("Slideshow") {
+                    Toggle("Show recent photos when idle", isOn: $slideshowOn)
+                    if slideshowOn {
+                        Picker("Start after", selection: $slideshowDelay) {
+                            ForEach(SlideshowPolicy.delays, id: \.seconds) { d in
+                                Text(d.label).tag(d.seconds)
+                            }
+                        }
+                    }
+                    Text("When nobody has touched the booth screen for this long, it shows the most recent photos full screen. A touch, or a photo started by gesture or remote, brings the camera back. Guests can see everyone's recent photos this way, even with the gallery locked.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section { Text("Point the app at the booth backend on port 8000 (hotspot: http://192.168.50.1:8000, or the LAN IP). Auto-join connects to the booth hotspot on open (iOS asks once).").font(.footnote) }

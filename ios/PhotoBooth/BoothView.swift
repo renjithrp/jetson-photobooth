@@ -14,6 +14,10 @@ struct BoothView: View {
     @State private var showSettings = false
     @State private var showTune = false
     @State private var showExposure = false
+    @State private var showSlideshow = false
+    @State private var lastActivity = Date() // last touch / session / screen change
+    @AppStorage("slideshowOn") private var slideshowOn = true
+    @AppStorage("slideshowDelay") private var slideshowDelay = 60
     @State private var triggering = false
     @State private var recentThumb: String?
     @State private var liveReload = 0        // bump to force the MJPEG stream to reconnect
@@ -131,7 +135,23 @@ struct BoothView: View {
                 }
                 .padding(.bottom, 26)
             }
+
+            // idle slideshow of recent photos, over everything; any touch dismisses it
+            if showSlideshow {
+                SlideshowView { endSlideshow() }
+                    .transition(.opacity)
+                    .zIndex(10)
+            }
         }
+        // every touch on the booth screen counts as activity (never steals the tap)
+        .simultaneousGesture(TapGesture().onEnded { lastActivity = Date() })
+        .task { await watchIdle() }
+        // a session started by gesture or remote: the live view must be visible
+        .onChange(of: booth.sessionActive) { active in
+            lastActivity = Date()
+            if active { endSlideshow() }
+        }
+        .onChange(of: screenCovered) { _ in lastActivity = Date() }
         .statusBarHidden(true)
         .toast($toast)
         .fullScreenCover(isPresented: $showGuest, onDismiss: { liveReload += 1 }) { GuestView() }
@@ -233,6 +253,31 @@ struct BoothView: View {
             .padding(.horizontal, 28).padding(.vertical, 18)
             .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 22))
             .padding(40)
+    }
+
+    // MARK: - idle slideshow
+    /// A sheet, cover or PIN prompt is on top of the booth screen.
+    private var screenCovered: Bool {
+        showGuest || showGallery || showAdmin || showSettings || showTune || showExposure
+            || pinFor != nil
+    }
+
+    private func watchIdle() async {
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(2))
+            if !showSlideshow, SlideshowPolicy.shouldStart(
+                enabled: slideshowOn, idleFor: Date().timeIntervalSince(lastActivity),
+                delay: Double(slideshowDelay), sessionActive: booth.sessionActive,
+                screenCovered: screenCovered) {
+                withAnimation(.easeInOut(duration: 0.5)) { showSlideshow = true }
+            }
+        }
+    }
+
+    private func endSlideshow() {
+        lastActivity = Date()
+        guard showSlideshow else { return }
+        withAnimation(.easeInOut(duration: 0.3)) { showSlideshow = false }
     }
 
     // MARK: - kiosk lock

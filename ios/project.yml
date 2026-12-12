@@ -9,7 +9,7 @@ settings:
     DEVELOPMENT_TEAM: J6QU4CTJD7
     CODE_SIGN_STYLE: Automatic
     MARKETING_VERSION: "1.0"
-    CURRENT_PROJECT_VERSION: "6"   # bump for EVERY TestFlight upload — must be unique
+    CURRENT_PROJECT_VERSION: "7"   # bump for EVERY TestFlight upload — must be unique
     SWIFT_VERSION: "5.0"
     TARGETED_DEVICE_FAMILY: "2"          # iPad only (booth kiosk device)
 targets:
@@ -44,6 +44,7 @@ targets:
         NSCameraUsageDescription: "Take a selfie to find your photos."
         NSLocalNetworkUsageDescription: "Connect to the photo booth on this network."
         NSPhotoLibraryAddUsageDescription: "Save booth photos to this iPad's photo library."
+        NSPhotoLibraryUsageDescription: "Save booth photos into their own album in this iPad's photo library."
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
           NSAllowsArbitraryLoads: true

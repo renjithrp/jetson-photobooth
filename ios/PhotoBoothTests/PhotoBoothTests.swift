@@ -248,3 +248,96 @@ final class ExposureTests: XCTestCase {
         XCTAssertTrue(ExposureMeter.summary(m(0.3, "compensation")).contains("compensation applied"))
     }
 }
+
+final class AutoTuneTests: XCTestCase {
+    private func decode(_ json: String) throws -> AutoTuneState {
+        try JSONDecoder().decode(AutoTuneState.self, from: Data(json.utf8))
+    }
+
+    func testDecodesProgress() throws {
+        let s = try decode(#"{"status":"running","step":"Test photo 2 of 5 at f/4","done":1,"total":6}"#)
+        XCTAssertTrue(s.isRunning)
+        XCTAssertEqual(s.progress, 1.0 / 6, accuracy: 0.0001)
+        XCTAssertEqual(try decode(#"{"status":"idle"}"#).progress, 0)
+    }
+
+    func testDecodesAResultWithAPlainBackdropRow() throws {
+        let s = try decode("""
+        {"status":"done","can_restore":true,"changed":true,"background_measured":true,
+         "chosen":{"aperture":"f/8","shutter":"1/125","iso":"ISO 1600"},
+         "previous":{"aperture":"f/4","shutter":"1/125","iso":"ISO 400"},
+         "notes":["f/11 would make everything sharp, but there is not enough light for it."],
+         "rows":[
+          {"aperture":"f/5.6","iso":800,"iso_label":"ISO 800","short":0.0,"people":2,"face":1.0,"bg":0.05,"chosen":false},
+          {"aperture":"f/8","iso":1600,"iso_label":"ISO 1600","short":0.0,"people":2,"face":0.98,"bg":null,"chosen":true},
+          {"aperture":"f/11","iso":1600,"iso_label":"ISO 1600","short":0.92,"people":2,"face":0.9,"bg":1.0,"chosen":false}]}
+        """)
+        XCTAssertFalse(s.isRunning)
+        XCTAssertEqual(s.chosen?.line, "f/8 · 1/125 · ISO 1600")
+        XCTAssertEqual(s.rows?.map(\.chosen), [false, true, false])
+        XCTAssertEqual(s.rows?[0].summary, "Faces 100% · background 5%")
+        XCTAssertEqual(s.rows?[1].summary, "Faces 98% · background –")
+        XCTAssertEqual(s.rows?[2].summary, "Faces 90% · background 100% · 0.9 stops too dark")
+        XCTAssertEqual(s.can_restore, true)
+    }
+
+    func testDecodesRefusalsAndFailures() throws {
+        let refused = try decode(#"{"ok":false,"error":"The booth is taking a photo. Try again in a moment."}"#)
+        XCTAssertEqual(refused.ok, false)
+        XCTAssertNil(refused.status)
+        let failed = try decode(#"{"status":"failed","message":"Turn the camera's mode dial to M, then run this again."}"#)
+        XCTAssertEqual(failed.status, "failed")
+        XCTAssertFalse(failed.isRunning)
+    }
+}
+
+final class SlideshowTests: XCTestCase {
+    private func start(enabled: Bool = true, idle: TimeInterval = 61, active: Bool = false,
+                       covered: Bool = false) -> Bool {
+        SlideshowPolicy.shouldStart(enabled: enabled, idleFor: idle, delay: 60,
+                                    sessionActive: active, screenCovered: covered)
+    }
+
+    func testStartsOnlyOnAnIdleUncoveredBoothScreen() {
+        XCTAssertTrue(start())
+        XCTAssertTrue(start(idle: 60))
+        XCTAssertFalse(start(idle: 59))
+        XCTAssertFalse(start(enabled: false))
+        XCTAssertFalse(start(active: true))          // countdown / capture in progress
+        XCTAssertFalse(start(covered: true))         // gallery, admin, PIN prompt…
+    }
+
+    func testPlaylistIsNewestSessionFirstAndCapped() {
+        let sessions = [
+            GallerySession(session: "old", mtime: 100, images: ["/captures/old/1.jpg", "/captures/old/2.jpg"]),
+            GallerySession(session: "new", mtime: 300, images: ["/captures/new/1.jpg"]),
+            GallerySession(session: "mid", mtime: 200, images: ["/captures/mid/1.jpg"]),
+        ]
+        XCTAssertEqual(SlideshowPolicy.playlist(sessions),
+                       ["/captures/new/1.jpg", "/captures/mid/1.jpg",
+                        "/captures/old/1.jpg", "/captures/old/2.jpg"])
+        XCTAssertEqual(SlideshowPolicy.playlist(sessions, limit: 2),
+                       ["/captures/new/1.jpg", "/captures/mid/1.jpg"])
+        XCTAssertEqual(SlideshowPolicy.playlist([]), [])
+    }
+
+    func testDownsamplingKeepsTheLongEdgeWithinTheLimit() throws {
+        let big = UIGraphicsImageRenderer(size: CGSize(width: 1200, height: 800),
+                                          format: { let f = UIGraphicsImageRendererFormat(); f.scale = 1; return f }())
+            .jpegData(withCompressionQuality: 0.8) { ctx in
+                UIColor.orange.setFill(); ctx.fill(CGRect(x: 0, y: 0, width: 1200, height: 800))
+            }
+        let img = try XCTUnwrap(SlideshowView.downsampled(big, maxPixel: 300))
+        XCTAssertEqual(max(img.size.width, img.size.height), 300)
+        XCTAssertNil(SlideshowView.downsampled(Data("not a photo".utf8)))
+    }
+}
+
+final class PhotoAlbumTests: XCTestCase {
+    func testAlbumNameIsTrimmedToOneShortLine() {
+        XCTAssertEqual(PhotoAlbum.normalized("  Anna & Raj wedding  "), "Anna & Raj wedding")
+        XCTAssertEqual(PhotoAlbum.normalized("two\nlines"), "two lines")
+        XCTAssertEqual(PhotoAlbum.normalized("   "), "")                 // empty = no album
+        XCTAssertEqual(PhotoAlbum.normalized(String(repeating: "a", count: 90)).count, 60)
+    }
+}
