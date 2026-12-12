@@ -292,6 +292,14 @@ final class BoothClient: ObservableObject {
     }
 
     // MARK: - gesture trigger tuning (admin)
+    // MARK: - camera exposure (admin)
+    func exposure() async -> ExposureState? { await get("/api/camera/exposure") }
+
+    func setExposure(_ prop: String, _ value: Int) async -> ExposureState? {
+        struct Body: Encodable { let prop: String; let value: Int }
+        return await post("/api/camera/exposure", body: Body(prop: prop, value: value))
+    }
+
     func triggerConfig() async -> TriggerConfig? {
         struct S: Decodable { let trigger: TriggerConfig }
         return (await get("/api/settings") as S?)?.trigger

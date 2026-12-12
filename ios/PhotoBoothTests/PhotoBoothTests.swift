@@ -192,3 +192,59 @@ final class AutoJoinPolicyTests: XCTestCase {
         XCTAssertTrue(p.shouldAttempt(now: t0.addingTimeInterval(1)))
     }
 }
+
+final class ExposureTests: XCTestCase {
+    private func decode(_ json: String) throws -> ExposureState {
+        try JSONDecoder().decode(ExposureState.self, from: Data(json.utf8))
+    }
+
+    func testDecodesTheBoothsDescription() throws {
+        // shape of GET /api/camera/exposure as the A7R IV produced it on 2026-12-12
+        let s = try decode("""
+        {"ok":true,"mode":{"short":"M","name":"Manual","hint":""},
+         "controls":[
+          {"key":"shutter","title":"Shutter speed","value":65576,"label":"1/40","settable":true,
+           "options":[{"value":65566,"label":"1/30"},{"value":65576,"label":"1/40"}]},
+          {"key":"fnumber","title":"Aperture","value":140,"label":"f/1.4","settable":false,"options":[]},
+          {"key":"iso","title":"ISO","value":250,"label":"ISO 250","settable":true,
+           "options":[{"value":16777215,"label":"ISO Auto"},{"value":268435506,"label":"ISO 50 (extended)"}]}],
+         "meter":{"ev":0.36,"label":"+0.4 EV","source":"preview"},"preview_effect":"on"}
+        """)
+        XCTAssertTrue(s.ok)
+        XCTAssertEqual(s.mode?.short, "M")
+        XCTAssertEqual(s.controls?.map(\.key), ["shutter", "fnumber", "iso"])
+        XCTAssertEqual(s.controls?[0].options.last?.label, "1/40")
+        XCTAssertEqual(s.controls?[1].settable, false)
+        XCTAssertEqual(s.controls?[2].options[1].value, 268_435_506)
+        XCTAssertEqual(s.meter?.source, "preview")
+    }
+
+    func testDecodesFailuresWithoutAControlList() throws {
+        let busy = try decode(#"{"ok":false,"busy":true,"error":"The booth is taking a photo."}"#)
+        XCTAssertFalse(busy.ok)
+        XCTAssertEqual(busy.busy, true)
+        XCTAssertNil(busy.controls)
+        let refused = try decode(#"{"ok":false,"error":"not a value the camera offers right now"}"#)
+        XCTAssertNil(refused.busy)
+        XCTAssertEqual(refused.error, "not a value the camera offers right now")
+    }
+
+    func testNeedlePositionIsClampedToTheScale() {
+        XCTAssertEqual(ExposureMeter.position(ev: 0), 0.5, accuracy: 0.0001)
+        XCTAssertEqual(ExposureMeter.position(ev: -1.5), 0.25, accuracy: 0.0001)
+        XCTAssertEqual(ExposureMeter.position(ev: 3), 1)
+        XCTAssertEqual(ExposureMeter.position(ev: 7), 1)
+        XCTAssertEqual(ExposureMeter.position(ev: -9), 0)
+        XCTAssertFalse(ExposureMeter.isOff(ev: 0.7))
+        XCTAssertTrue(ExposureMeter.isOff(ev: -1))
+    }
+
+    func testMeterSummarySaysWhereTheReadingCameFrom() {
+        func m(_ ev: Double, _ src: String) -> ExposureState.Meter { .init(ev: ev, label: "", source: src) }
+        XCTAssertEqual(ExposureMeter.summary(m(0.1, "meter")), "Exposure matches the camera's meter.")
+        XCTAssertTrue(ExposureMeter.summary(m(-1.2, "meter")).hasPrefix("Darker"))
+        XCTAssertTrue(ExposureMeter.summary(m(0.2, "preview")).hasSuffix("about right."))
+        XCTAssertTrue(ExposureMeter.summary(m(1.4, "preview")).contains("doesn't report its own meter"))
+        XCTAssertTrue(ExposureMeter.summary(m(0.3, "compensation")).contains("compensation applied"))
+    }
+}

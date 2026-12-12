@@ -13,6 +13,7 @@ struct BoothView: View {
     @State private var showAdmin = false
     @State private var showSettings = false
     @State private var showTune = false
+    @State private var showExposure = false
     @State private var triggering = false
     @State private var recentThumb: String?
     @State private var liveReload = 0        // bump to force the MJPEG stream to reconnect
@@ -24,12 +25,13 @@ struct BoothView: View {
 
     /// Screens behind the kiosk lock (see BoothClient.kioskLock).
     enum Locked: String, Identifiable {
-        case gallery, tune, admin, settings
+        case gallery, tune, exposure, admin, settings
         var id: String { rawValue }
         var title: String {
             switch self {
             case .gallery:  return "the photo gallery"
             case .tune:     return "gesture tuning"
+            case .exposure: return "camera exposure"
             case .admin:    return "booth admin"
             case .settings: return "app settings"
             }
@@ -69,6 +71,9 @@ struct BoothView: View {
                         Section("Booth setup") {
                             Button { open(.tune) } label: {
                                 Label("Gesture tuning", systemImage: "hand.raised")
+                            }
+                            Button { open(.exposure) } label: {
+                                Label("Camera exposure", systemImage: "camera.aperture")
                             }
                             Button { open(.admin) } label: {
                                 Label("Booth admin", systemImage: "lock.shield")
@@ -155,6 +160,10 @@ struct BoothView: View {
         .sheet(isPresented: $showTune, onDismiss: { liveReload += 1 }) {
             TriggerTuneView().presentationDetents([.medium, .large])
         }
+        // half-height for the same reason: the live view above is the exposure preview
+        .sheet(isPresented: $showExposure, onDismiss: { liveReload += 1 }) {
+            ExposureView().presentationDetents([.medium, .large])
+        }
         .onChange(of: scenePhase) { phase in
             // Reconnect Wi-Fi + booth + stream when the app really comes back from
             // the background. Not on every `.active`: a system alert (the Wi-Fi join
@@ -238,6 +247,7 @@ struct BoothView: View {
         switch d {
         case .gallery:  showGallery = true
         case .tune:     showTune = true
+        case .exposure: showExposure = true
         case .admin:    showAdmin = true
         case .settings: showSettings = true
         }

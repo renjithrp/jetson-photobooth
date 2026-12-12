@@ -248,6 +248,13 @@ captured while it misfired, so RF noise on the receiver is the likely cause, not
   - To redo after a daemon change: `./deploy/deploy.sh pb@<ip>`, then on the booth
     `CRSDK=/opt/CrSDK bash /opt/photobooth/native/build.sh` and
     `sudo systemctl restart photobooth-camera`.
+- **iPad app: "Camera exposure" in the menu (Booth setup) — in the repo, not in a
+  TestFlight build yet (build 5 predates it).** `ios/PhotoBooth/ExposureView.swift`: a
+  half-height sheet over the live view with pickers for shutter speed / aperture / ISO
+  and the same meter scale; uses the booth's `/api/camera/exposure`, behind the admin
+  PIN. Checked in the iPad simulator against a local mock booth (PIN, open, change ISO
+  and aperture, meter follows, change survives the next poll); not run against the
+  real booth or on a physical iPad. 4 new unit tests (28 total).
 - Side finding: the Jetson boots with its clock at 1969 until NTP syncs (no RTC
   battery), so the first journal lines of a boot carry that date.
 
