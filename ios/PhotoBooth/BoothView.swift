@@ -18,6 +18,7 @@ struct BoothView: View {
     @State private var liveReload = 0        // bump to force the MJPEG stream to reconnect
     @State private var focusing = false      // tap-to-focus reticle is showing
     @State private var toast: ToastMessage?  // reconnect / capture feedback
+    @State private var wasBackgrounded = false
     @State private var pinFor: Locked?       // screen waiting behind the PIN prompt
     @State private var afterPin: Locked?     // …and the one to open once it's accepted
 
@@ -155,11 +156,23 @@ struct BoothView: View {
             TriggerTuneView().presentationDetents([.medium, .large])
         }
         .onChange(of: scenePhase) { phase in
-            // reconnect Wi-Fi + booth + stream, keep the screen awake, on every foreground
-            if phase == .active {
-                liveReload += 1
-                UIApplication.shared.isIdleTimerDisabled = true
-                Task { await booth.connectAndRefresh() }
+            // Reconnect Wi-Fi + booth + stream when the app really comes back from
+            // the background. Not on every `.active`: a system alert (the Wi-Fi join
+            // failure included), Control Centre or a notification also bounce the
+            // scene inactive -> active, and reconnecting there re-raised the alert
+            // the user had just dismissed.
+            switch phase {
+            case .background:
+                wasBackgrounded = true
+            case .active:
+                UIApplication.shared.isIdleTimerDisabled = true    // keep the screen awake
+                if wasBackgrounded {
+                    wasBackgrounded = false
+                    liveReload += 1
+                    Task { await booth.connectAndRefresh() }
+                }
+            default:
+                break
             }
         }
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true }   // never auto-lock in the booth
@@ -313,9 +326,9 @@ struct BoothView: View {
     /// so staff tapped it repeatedly. Say what the outcome was.
     private func reconnect() async {
         toast = ToastMessage(text: "Reconnecting…")
-        await booth.connectAndRefresh()
+        await booth.connectAndRefresh(manual: true)
         toast = booth.status == nil
-            ? ToastMessage(text: "Still can't reach the booth — check App settings.", kind: .error)
+            ? ToastMessage(text: "Still can't reach the booth — check the Wi-Fi and App settings.", kind: .error)
             : ToastMessage(text: "Connected to the booth.", kind: .success)
     }
     private func focusTap() async {

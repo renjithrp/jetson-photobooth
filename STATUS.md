@@ -190,6 +190,14 @@ booth); auto-save forgets photos deleted from the booth and skips whatever is on
 booth at first run, whatever the count. New `PhotoBoothTests` unit-test target (18
 tests) — see `ios/README.md`. Verified in the iPad Air simulator against the local
 mock-camera backend; not yet run on the real iPad or booth.
+· **After build 4 (not in any TestFlight build yet):** fixed the Wi-Fi join loop. With
+the booth hotspot out of range, the failed-join system alert came back every time it was
+dismissed (dismissing it re-activated the scene, which re-ran the join; the watchdog also
+re-joined every 12 s), so the app could not be used or left. The app now joins only when
+the booth doesn't answer, makes at most two automatic attempts a minute apart (none after
+the join prompt is cancelled), and reconnects on return from the background rather than
+on every activation. ⋯ → Reconnect still always tries. Unit-tested; the alert itself can
+only be reproduced on a real iPad (the simulator has no hotspot API).
 
 ## Key changes (2026-08-28 session)
 App icon added (six-blade aperture, booth teal): one geometry source in `tools/make_icon.py`

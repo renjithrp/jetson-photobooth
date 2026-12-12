@@ -83,27 +83,56 @@ final class BoothClient: ObservableObject {
     func url(_ path: String) -> URL { URL(string: effectiveBase + path)! }
 
     // MARK: - wi-fi
-    /// Join the booth hotspot (if auto-join is on), then refresh. Called on launch
-    /// and whenever the watchdog finds the booth unreachable.
-    func connectAndRefresh() async {
-        if wifiAuto {
-            wifiMessage = "Connecting to \(wifiSSID)…"
-            if let err = await WiFiManager.join(ssid: wifiSSID, passphrase: wifiPass) {
-                wifiMessage = "Wi-Fi: \(err)"
-            } else {
-                wifiMessage = nil
-            }
+    private var autoJoin = AutoJoinPolicy()
+    private var joining = false
+
+    /// Reach the booth, joining its hotspot if needed, then refresh. Called on launch,
+    /// on return from the background, and by the ⋯ menu's Reconnect (`manual`).
+    ///
+    /// A join that can't complete makes iOS show a system alert, and this used to
+    /// run on every activation — including the one caused by dismissing that very
+    /// alert — as well as every 12s from the watchdog. With the booth Wi-Fi out of
+    /// range the alert came straight back each time it was cancelled and the app
+    /// could not be used or left. Now: no join at all when the booth already
+    /// answers, automatic joins are rationed (AutoJoinPolicy), and only an explicit
+    /// Reconnect always tries.
+    func connectAndRefresh(manual: Bool = false) async {
+        if manual { autoJoin.reset() }
+        if await probe(baseURL) {
+            autoJoin.recordReachable()
+            wifiMessage = nil
+        } else {
+            await joinHotspotIfAllowed(manual: manual)
         }
         await refresh()
+    }
+
+    private func joinHotspotIfAllowed(manual: Bool) async {
+        guard wifiAuto, !joining else { return }
+        guard manual || autoJoin.shouldAttempt(now: Date()) else {
+            wifiMessage = "Not on the booth Wi-Fi — use Reconnect to try again."
+            return
+        }
+        joining = true
+        defer { joining = false }
+        autoJoin.recordAttempt(now: Date())
+        wifiMessage = "Connecting to \(wifiSSID)…"
+        if let failure = await WiFiManager.join(ssid: wifiSSID, passphrase: wifiPass) {
+            autoJoin.recordFailure(userDenied: failure.userDenied)
+            wifiMessage = "Wi-Fi: \(failure.message)"
+        } else {
+            wifiMessage = nil
+        }
     }
 
     // MARK: - connectivity watchdog
     private var watchdogTask: Task<Void, Never>?
 
-    /// Every ~12s: if the booth stops answering, re-join the hotspot and re-probe —
-    /// trying the stored address first, then the default hotspot address (in case the
-    /// stored one points at a network the iPad is no longer on). Self-heals dropped
-    /// Wi-Fi without anyone touching the iPad.
+    /// Every ~12s: if the booth stops answering, re-probe — the stored address first,
+    /// then the default hotspot address (in case the stored one points at a network
+    /// the iPad is no longer on) — and re-join the hotspot if the join ration allows.
+    /// iOS re-joins the saved hotspot by itself when it comes back in range, so the
+    /// probes alone recover the usual case without any alert.
     func startWatchdog() {
         watchdogTask?.cancel()
         watchdogTask = Task { [weak self] in
@@ -111,15 +140,15 @@ final class BoothClient: ObservableObject {
                 try? await Task.sleep(for: .seconds(12))
                 guard let self, !Task.isCancelled else { return }
                 if await self.probe(self.baseURL) {
+                    self.autoJoin.recordReachable()
                     await self.refresh()
                     continue
                 }
-                if self.wifiAuto {
-                    _ = await WiFiManager.join(ssid: self.wifiSSID, passphrase: self.wifiPass)
-                }
+                await self.joinHotspotIfAllowed(manual: false)
                 for candidate in [self.baseURL, "http://192.168.50.1:8000"] {
                     if await self.probe(candidate) {
                         if candidate != self.baseURL { self.baseURL = candidate }
+                        self.autoJoin.recordReachable()
                         break
                     }
                 }

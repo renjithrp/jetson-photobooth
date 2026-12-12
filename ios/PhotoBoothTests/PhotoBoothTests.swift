@@ -146,3 +146,49 @@ final class GuestQRTests: XCTestCase {
         XCTAssertFalse(QRStepsView.joinedSinceOpen(ages: [], onScreen: 10))
     }
 }
+
+@MainActor
+final class AutoJoinPolicyTests: XCTestCase {
+    private let t0 = Date(timeIntervalSince1970: 1_000_000)
+
+    func testFirstAttemptIsAllowed() {
+        XCTAssertTrue(AutoJoinPolicy().shouldAttempt(now: t0))
+    }
+
+    /// The bug: with the booth Wi-Fi out of range the join was retried on every
+    /// activation and every 12s, re-raising the system alert each time.
+    func testStopsAfterTwoFailures() {
+        var p = AutoJoinPolicy()
+        p.recordAttempt(now: t0); p.recordFailure(userDenied: false)
+        XCTAssertFalse(p.shouldAttempt(now: t0.addingTimeInterval(12)), "not 12s later")
+        XCTAssertTrue(p.shouldAttempt(now: t0.addingTimeInterval(61)), "one more after a minute")
+        p.recordAttempt(now: t0.addingTimeInterval(61)); p.recordFailure(userDenied: false)
+        XCTAssertFalse(p.shouldAttempt(now: t0.addingTimeInterval(3600)), "then never on its own")
+    }
+
+    func testCancellingThePromptStopsImmediately() {
+        var p = AutoJoinPolicy()
+        p.recordAttempt(now: t0); p.recordFailure(userDenied: true)
+        XCTAssertFalse(p.shouldAttempt(now: t0.addingTimeInterval(3600)))
+    }
+
+    func testAnAttemptInFlightBlocksAnother() {
+        var p = AutoJoinPolicy()
+        p.recordAttempt(now: t0)
+        XCTAssertFalse(p.shouldAttempt(now: t0.addingTimeInterval(5)))
+    }
+
+    func testReachingTheBoothStartsOver() {
+        var p = AutoJoinPolicy()
+        p.recordAttempt(now: t0); p.recordFailure(userDenied: true)
+        p.recordReachable()
+        XCTAssertTrue(p.shouldAttempt(now: t0.addingTimeInterval(61)))
+    }
+
+    func testManualReconnectStartsOverAtOnce() {
+        var p = AutoJoinPolicy()
+        p.recordAttempt(now: t0); p.recordFailure(userDenied: true)
+        p.reset()
+        XCTAssertTrue(p.shouldAttempt(now: t0.addingTimeInterval(1)))
+    }
+}

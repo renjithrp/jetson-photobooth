@@ -103,3 +103,34 @@ enum SyncPlan {
         return (Array(fresh.prefix(perCycle)), live)
     }
 }
+
+/// Rations AUTOMATIC attempts to join the booth hotspot.
+///
+/// Each failed attempt costs the user a system alert they have to dismiss, so the
+/// app may only volunteer a couple before going quiet: two tries at least a minute
+/// apart, and none at all once the person has declined the join prompt. It starts
+/// again when the booth is reached (iOS re-joins a saved network by itself once it
+/// is back in range) or when someone asks for it with Reconnect.
+struct AutoJoinPolicy {
+    static let maxAttempts = 2
+    static let minGap: TimeInterval = 60
+
+    private(set) var failures = 0
+    private(set) var lastAttempt: Date = .distantPast
+
+    func shouldAttempt(now: Date) -> Bool {
+        failures < Self.maxAttempts && now.timeIntervalSince(lastAttempt) >= Self.minGap
+    }
+
+    mutating func recordAttempt(now: Date) { lastAttempt = now }
+
+    mutating func recordFailure(userDenied: Bool) {
+        failures = userDenied ? Self.maxAttempts : failures + 1
+    }
+
+    /// The booth answered: whatever went wrong before is over.
+    mutating func recordReachable() { failures = 0 }
+
+    /// Someone explicitly asked to reconnect.
+    mutating func reset() { failures = 0; lastAttempt = .distantPast }
+}
