@@ -1,6 +1,6 @@
 # PhotoBooth — Current Deployment Specs & State
 
-Snapshot as of **2026-08-15**. Live booth: `pb@192.168.86.30` (LAN), app at `/opt/photobooth`.
+Snapshot as of **2026-08-15**. Live booth: `pb@192.168.86.26` on 2026-12-12 (LAN; the address drifts), app at `/opt/photobooth`.
 
 ## Hardware / Platform
 | | |
@@ -183,6 +183,73 @@ off the phone like any app.)
   the booth (fail-fast HTTP timeouts — a booth restart can't wedge it), and the live view
   reconnects itself via a load-event heartbeat (~10 s after a stream drop) instead of
   freezing while the status pill stays green.
+
+## Key changes (2026-12-12 session)
+**Phantom photos after a cold boot.** Booth booted 06:55 and took 8 photos by itself
+between 06:56 and 07:01 (plus a few countdowns started and immediately cancelled), then
+stopped. Every one was tagged `arduino` on `/ws`: the ESP32-S3 remote board on
+`/dev/ttyACM0` (303a:1001) was sending `TRIG`. The board did not re-enumerate, so this
+was its input pin, not resets. No link found to the Ubuntu/L4T package upgrade of
+2026-12-11 16:02 (39.2.1 → 39.2.2, udev, systemd); the raw serial output was not
+captured while it misfired, so RF noise on the receiver is the likely cause, not proven.
+- **Firmware (both sketches) — ESP32 flashed 07:15 on 2026-12-12** (built on the booth
+  with `CDCOnBoot=cdc`; `READY` confirmed on the USB port after a reset; the Nano sketch
+  is not compiled or flashed anywhere): a level must hold 50 ms
+  to count (the old "debounce" only rate-limited edges, so one 5 ms spike was a press);
+  the ESP32 learns its resting level from 200 ms of samples, not one read, and
+  reports filtered spikes as `NOISE n`; the Nano seeds from the real pin at boot;
+  host-command reads no longer stall polling for up to 1 s.
+- **ESP32 must be built with `CDCOnBoot=cdc`** (`esp32:esp32:esp32s3:CDCOnBoot=cdc`). The
+  sketch header used to say no build option mattered; with the arduino-cli default
+  `Serial` is UART0 only and nothing reaches the booth through the "USB" socket.
+  `arduino-cli` is at `~/tools/arduino-cli` on the booth.
+- **Backend — deployed 07:14 on 2026-12-12:** every session logs who started it
+  (`booth.capture: session started by arduino`), refused and cancelled triggers are
+  logged, and the serial reader logs each `TRIG` and each `NOISE` report.
+- One `TRIG` arrived at 07:20:30 on the new firmware (logged as `session started by
+  arduino`); not known whether that was a real press of the remote. No `NOISE` reports
+  seen yet.
+- **Drive auto-upload turned ON** (`storage.gdrive.auto_upload`, 07:21): every capture is
+  now queued for the flat `PhotoBooth` Drive folder. Verified with one test capture that
+  reached Drive (then moved to Drive's trash). It had been off, which is why nothing was
+  uploading — the Drive login itself was fine.
+- **Booth cleared for a fresh event (07:22).** All 547 sessions (531 from 2026-08-29, 16
+  from this morning's tests), thumbnails, `faces.json`, `consent.json` and
+  `sync_queue.json` were MOVED, not deleted, to
+  `/home/pb/photobooth-archive/2026-12-12/` (2.5 GB, root-owned). Gallery and face index
+  are empty; settings untouched. Delete that folder once the August photos are confirmed
+  safe elsewhere — they were never uploaded to Drive.
+- A second `TRIG` arrived at 07:23:50, after the clean-up, and made
+  `session_20261212_072350` (the only session on the booth). Still no `NOISE` reports,
+  so the board saw both as clean 50 ms presses. Unresolved: a real press, or the
+  receiver's output genuinely pulsing.
+- **Camera exposure in the admin console — live on the booth since 07:40.** Capture tab
+  → "Camera exposure": live preview, shutter speed / aperture / ISO drop-downs filled
+  with what the camera offers, exposure mode badge, and a meter scale.
+  - `native/cameraDaemon.cpp`: `GET /exposure` and `GET /exposure/set?prop=&value=`
+    (raw SDK integers; a set is refused unless the camera lists the value, and waits
+    until the change reads back — the SDK's copy lags ~0.4–0.8 s). Daemon rebuilt on
+    the booth; the previous binary is `/opt/CrSDK/external/crsdk/cameraDaemon.bak-20261212`.
+  - `backend/exposure.py`: labels ("f/2.8", "1/125", "ISO 400"), mode hints, meter; a
+    mock camera for dev. Routes `GET`/`POST /api/camera/exposure`, admin only, refused
+    while a session runs. `tests/test_exposure.py` (15 tests).
+  - Checked on the real A7R IV (mode M): ISO 250→320→250 and 1/40→1/60→1/40 set and
+    read back; an unlisted ISO and an aperture change are refused with a reason. Not
+    checked: the admin page itself in a browser against the booth (only against the
+    mock camera locally).
+  - **This body does not report a meter reading** (`MeteredManualLevel` absent), so in
+    M the meter is an estimate from the live preview's average brightness against 18%
+    grey — whole-frame, not the camera's metering pattern, and only shown while
+    "Setting Effect" is ON.
+  - **Aperture came back read-only** (f/1.4, no value list) with the lens fitted on
+    2026-12-12 — expected for a lens whose aperture ring is off "A" or a manual lens.
+  - **ISO list stopped at 800** (Auto, 50–80 extended, 100–800); probably a range
+    limit set in the camera menu, not confirmed.
+  - To redo after a daemon change: `./deploy/deploy.sh pb@<ip>`, then on the booth
+    `CRSDK=/opt/CrSDK bash /opt/photobooth/native/build.sh` and
+    `sudo systemctl restart photobooth-camera`.
+- Side finding: the Jetson boots with its clock at 1969 until NTP syncs (no RTC
+  battery), so the first journal lines of a boot carry that date.
 
 ## Key changes (2026-12-11 session)
 iPad app only — **no booth-side change, nothing deployed**. **1.0 (build 4) uploaded to

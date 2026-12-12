@@ -32,7 +32,7 @@ from fastapi.responses import (FileResponse, HTMLResponse, RedirectResponse,
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
-from . import (auth, config, consent, face_index, faces, gestures, liveview, printing,
+from . import (exposure, auth, config, consent, face_index, faces, gestures, liveview, printing,
                share, uploaders, wifi)
 from .sync import worker as sync_worker
 from .auth import require_auth
@@ -500,6 +500,41 @@ async def cancel_capture() -> dict:
         return {"ok": False, "reason": "idle"}
     service.cancel_threadsafe("api")
     return {"ok": True}
+
+
+# ---- camera exposure (admin console) ---------------------------------------
+def _live_frame(s) -> bytes | None:
+    return hub.get_latest() if s.preview.source == "sony_http" else None
+
+
+@app.get("/api/camera/exposure")
+async def camera_exposure(_: None = Depends(require_auth)) -> dict:
+    """Aperture / shutter speed / ISO as the camera currently has them, the values
+    it would accept, its exposure mode and its meter reading."""
+    s = config.load()
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, lambda: exposure.read(s, _live_frame(s)))
+
+
+@app.post("/api/camera/exposure")
+async def camera_exposure_set(body: dict, _: None = Depends(require_auth)) -> dict:
+    """Set one of shutter / fnumber / iso / bias to a value the camera offers."""
+    prop = str(body.get("prop", ""))
+    try:
+        value = int(body.get("value"))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "value must be a number")
+    if prop not in exposure.CONTROLS:
+        raise HTTPException(400, "unknown setting")
+    if service.busy:
+        return {"ok": False, "busy": True, "error": "The booth is taking a photo."}
+    s = config.load()
+    loop = asyncio.get_running_loop()
+    res = await loop.run_in_executor(None, lambda: exposure.write(s, prop, value))
+    # the frame in hand predates the change, so re-read for the meter on the next poll
+    if res.get("ok"):
+        log.info("exposure: %s set to %s", prop, value)
+    return res
 
 
 @app.post("/api/focus")

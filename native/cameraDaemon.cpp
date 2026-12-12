@@ -660,6 +660,147 @@ bool doPrefocus()
     return focused;
 }
 
+// ---- exposure (admin console) ---------------------------------------------
+// Read aperture / shutter speed / ISO / exposure compensation, the exposure mode,
+// the camera's meter reading and whether live view shows the exposure — and set
+// the first four. Values are passed through as the SDK's raw integers; the booth
+// backend (backend/exposure.py) turns them into "f/2.8", "1/125", "ISO 400".
+struct ExpProp { const char* name; uint32_t code; int elemSize; bool settable; };
+static const ExpProp kExpProps[] = {
+    {"fnumber",   SCRSDK::CrDeviceProperty_FNumber,                  2, true},
+    {"shutter",   SCRSDK::CrDeviceProperty_ShutterSpeed,             4, true},
+    {"iso",       SCRSDK::CrDeviceProperty_IsoSensitivity,           4, true},
+    {"bias",      SCRSDK::CrDeviceProperty_ExposureBiasCompensation, 2, true},
+    {"mode",      SCRSDK::CrDeviceProperty_ExposureProgramMode,      4, false},
+    {"meter",     SCRSDK::CrDeviceProperty_MeteredManualLevel,       2, false},
+    {"lv_effect", SCRSDK::CrDeviceProperty_LiveViewDisplayEffect,    2, false},
+};
+static const int kExpPropCount = sizeof(kExpProps) / sizeof(kExpProps[0]);
+
+// The live-view thread takes g_sdk for every frame, so a plain try_lock would
+// mostly lose. Retry briefly; give up if a capture is holding the camera.
+static bool lockSdkFor(std::unique_lock<std::mutex>& lk, int maxMs)
+{
+    for(int waited = 0; waited <= maxMs; waited += 5) {
+        if(g_capturing) return false;
+        if(lk.try_lock()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return false;
+}
+
+// Candidate values of a property, read out of the SDK's packed little-endian array.
+static std::vector<uint64_t> propValues(const SCRSDK::CrDeviceProperty& dp, int elemSize)
+{
+    std::vector<uint64_t> out;
+    const CrInt8u* raw = dp.GetValues();
+    CrInt32u bytes = dp.GetValueSize();
+    if(!raw || elemSize <= 0) return out;
+    for(CrInt32u off = 0; off + (CrInt32u)elemSize <= bytes; off += elemSize) {
+        uint64_t v = 0;
+        for(int b = 0; b < elemSize; ++b) v |= (uint64_t)raw[off + b] << (8 * b);
+        out.push_back(v);
+    }
+    return out;
+}
+
+std::string exposureJson()
+{
+    if(!m_connected) return "{\"ok\":false,\"error\":\"camera not connected\"}";
+    std::unique_lock<std::mutex> lk(g_sdk, std::defer_lock);
+    if(!lockSdkFor(lk, 1500)) return "{\"ok\":false,\"busy\":true}";
+
+    uint32_t codes[kExpPropCount];
+    for(int i = 0; i < kExpPropCount; ++i) codes[i] = kExpProps[i].code;
+    std::int32_t n = 0;
+    SCRSDK::CrDeviceProperty* list = nullptr;
+    SCRSDK::CrError err = SCRSDK::GetSelectDeviceProperties(
+        m_device_handle, kExpPropCount, codes, &list, &n);
+    if(err || !list) {
+        if(list) SCRSDK::ReleaseDeviceProperties(m_device_handle, list);
+        return "{\"ok\":false,\"error\":\"could not read the camera's settings\"}";
+    }
+
+    std::ostringstream o;
+    o << "{\"ok\":true,\"props\":{";
+    bool first = true;
+    for(std::int32_t i = 0; i < n; ++i) {
+        const ExpProp* ep = nullptr;
+        for(int k = 0; k < kExpPropCount; ++k)
+            if(kExpProps[k].code == list[i].GetCode()) ep = &kExpProps[k];
+        if(!ep) continue;
+        if(!first) o << ",";
+        first = false;
+        o << "\"" << ep->name << "\":{\"cur\":" << (unsigned long long)list[i].GetCurrentValue()
+          << ",\"get\":" << (list[i].IsGetEnableCurrentValue() ? "true" : "false")
+          << ",\"set\":" << ((ep->settable && list[i].IsSetEnableCurrentValue()) ? "true" : "false")
+          << ",\"values\":[";
+        if(ep->settable) {
+            std::vector<uint64_t> vals = propValues(list[i], ep->elemSize);
+            for(size_t v = 0; v < vals.size(); ++v)
+                o << (v ? "," : "") << (unsigned long long)vals[v];
+        }
+        o << "]}";
+    }
+    o << "}}";
+    SCRSDK::ReleaseDeviceProperties(m_device_handle, list);
+    return o.str();
+}
+
+// Set one exposure property to one of the values the camera currently offers.
+// Returns the refreshed state (same shape as exposureJson) or an error object.
+std::string setExposure(const std::string& name, uint64_t value)
+{
+    const ExpProp* ep = nullptr;
+    for(int k = 0; k < kExpPropCount; ++k)
+        if(name == kExpProps[k].name && kExpProps[k].settable) ep = &kExpProps[k];
+    if(!ep) return "{\"ok\":false,\"error\":\"unknown setting\"}";
+    if(!m_connected) return "{\"ok\":false,\"error\":\"camera not connected\"}";
+    {
+        std::unique_lock<std::mutex> lk(g_sdk, std::defer_lock);
+        if(!lockSdkFor(lk, 1500)) return "{\"ok\":false,\"busy\":true}";
+
+        uint32_t code = ep->code;
+        std::int32_t n = 0;
+        SCRSDK::CrDeviceProperty* list = nullptr;
+        SCRSDK::CrError err = SCRSDK::GetSelectDeviceProperties(m_device_handle, 1, &code, &list, &n);
+        if(err || !list || n < 1) {
+            if(list) SCRSDK::ReleaseDeviceProperties(m_device_handle, list);
+            return "{\"ok\":false,\"error\":\"could not read that setting\"}";
+        }
+        const char* problem = nullptr;
+        if(!list[0].IsSetEnableCurrentValue()) {
+            // e.g. shutter speed with the mode dial on A, or anything on Auto
+            problem = "the camera's current mode does not allow changing this";
+        } else {
+            std::vector<uint64_t> vals = propValues(list[0], ep->elemSize);
+            bool offered = false;
+            for(uint64_t v : vals) if(v == value) offered = true;
+            if(!offered) problem = "not a value the camera offers right now";
+        }
+        if(!problem) {
+            list[0].SetCurrentValue(value);
+            err = SCRSDK::SetDeviceProperty(m_device_handle, &list[0]);
+            if(err) problem = "the camera rejected the change";
+        }
+        SCRSDK::ReleaseDeviceProperties(m_device_handle, list);
+        if(problem) return std::string("{\"ok\":false,\"error\":\"") + problem + "\"}";
+        printf("[daemon] exposure: %s -> %llu\n", ep->name, (unsigned long long)value);
+    }
+    // The camera applies a change asynchronously and the SDK's copy of the property
+    // lags by up to a second (measured on the A7R IV), so wait until it reads back
+    // before reporting — otherwise the admin page would show the old value.
+    for(int i = 0; i < 12; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        std::unique_lock<std::mutex> lk(g_sdk, std::defer_lock);
+        if(!lockSdkFor(lk, 300)) continue;
+        SCRSDK::CrDeviceProperty dp;
+        if(_getDeviceProperty(m_device_handle, ep->code, &dp) == 0 && dp.GetCurrentValue() == value)
+            break;
+    }
+    return exposureJson();
+}
+
 void handle_request(const httplib::Request& req, httplib::Response& res)
 {
     res.set_chunked_content_provider(
@@ -684,6 +825,22 @@ void server_thread(httplib::Server& svr)
     svr.Get("/prefocus", [](const httplib::Request&, httplib::Response& res) {
         bool ok = doPrefocus();
         res.set_content(std::string("{\"ok\":") + (ok ? "true" : "false") + "}", "application/json");
+    });
+    svr.Get("/exposure", [](const httplib::Request&, httplib::Response& res) {
+        res.set_content(exposureJson(), "application/json");
+    });
+    svr.Get("/exposure/set", [](const httplib::Request& req, httplib::Response& res) {
+        if(!req.has_param("prop") || !req.has_param("value")) {
+            res.set_content("{\"ok\":false,\"error\":\"prop and value are required\"}", "application/json");
+            return;
+        }
+        uint64_t value = 0;
+        try { value = std::stoull(req.get_param_value("value")); }
+        catch(const std::exception&) {
+            res.set_content("{\"ok\":false,\"error\":\"value must be a number\"}", "application/json");
+            return;
+        }
+        res.set_content(setExposure(req.get_param_value("prop"), value), "application/json");
     });
     svr.Get("/status", [](const httplib::Request&, httplib::Response& res) {
         res.set_content(std::string("{\"connected\":") + (m_connected ? "true" : "false") +
