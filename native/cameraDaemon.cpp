@@ -832,6 +832,105 @@ std::string setExposure(const std::string& name, uint64_t value)
     return exposureJson();
 }
 
+// ---- every property the camera reports (diagnostics, local only) -----------
+// Used to find out which settings this body exposes through the SDK and to try
+// them one at a time when tuning capture latency. Values are raw SDK integers.
+static int dataTypeSize(uint32_t type)
+{
+    switch(type & 0x000F) { case 1: return 1; case 2: return 2; case 3: return 4; case 4: return 8; }
+    return 0;
+}
+
+std::string allPropsJson()
+{
+    if(!m_connected) return "{\"ok\":false,\"error\":\"camera not connected\"}";
+    std::unique_lock<std::mutex> lk(g_sdk, std::defer_lock);
+    if(!lockSdkFor(lk, 1500)) return "{\"ok\":false,\"busy\":true}";
+    std::int32_t n = 0;
+    SCRSDK::CrDeviceProperty* list = nullptr;
+    SCRSDK::CrError err = SCRSDK::GetDeviceProperties(m_device_handle, &list, &n);
+    if(err || !list) {
+        if(list) SCRSDK::ReleaseDeviceProperties(m_device_handle, list);
+        return "{\"ok\":false,\"error\":\"could not read the camera's settings\"}";
+    }
+    std::ostringstream o;
+    o << "{\"ok\":true,\"sdk_version\":" << (unsigned long)SCRSDK::GetSDKVersion() << ",\"props\":[";
+    for(std::int32_t i = 0; i < n; ++i) {
+        uint32_t type = (uint32_t)list[i].GetValueType();
+        int sz = dataTypeSize(type);
+        o << (i ? "," : "") << "{\"code\":" << (unsigned long)list[i].GetCode()
+          << ",\"type\":" << type
+          << ",\"cur\":" << (unsigned long long)list[i].GetCurrentValue()
+          << ",\"get\":" << (list[i].IsGetEnableCurrentValue() ? "true" : "false")
+          << ",\"set\":" << (list[i].IsSetEnableCurrentValue() ? "true" : "false")
+          << ",\"values\":[";
+        if(sz > 0) {
+            std::vector<uint64_t> vals = propValues(list[i], sz);
+            for(size_t v = 0; v < vals.size() && v < 256; ++v)
+                o << (v ? "," : "") << (unsigned long long)vals[v];
+        }
+        o << "]}";
+    }
+    o << "]}";
+    SCRSDK::ReleaseDeviceProperties(m_device_handle, list);
+    return o.str();
+}
+
+// Set any property by its SDK code — only to a value the camera lists (when it
+// lists any) and only when the camera says the property is settable right now.
+std::string setAnyProp(uint32_t code, uint64_t value)
+{
+    if(!m_connected) return "{\"ok\":false,\"error\":\"camera not connected\"}";
+    {
+        std::unique_lock<std::mutex> lk(g_sdk, std::defer_lock);
+        if(!lockSdkFor(lk, 1500)) return "{\"ok\":false,\"busy\":true}";
+        std::int32_t n = 0;
+        SCRSDK::CrDeviceProperty* list = nullptr;
+        SCRSDK::CrError err = SCRSDK::GetSelectDeviceProperties(m_device_handle, 1, &code, &list, &n);
+        if(err || !list || n < 1) {
+            if(list) SCRSDK::ReleaseDeviceProperties(m_device_handle, list);
+            return "{\"ok\":false,\"error\":\"the camera does not report that property\"}";
+        }
+        const char* problem = nullptr;
+        if(!list[0].IsSetEnableCurrentValue()) {
+            problem = "not settable right now";
+        } else {
+            int sz = dataTypeSize((uint32_t)list[0].GetValueType());
+            std::vector<uint64_t> vals = propValues(list[0], sz);
+            bool offered = vals.empty();
+            for(uint64_t v : vals) if(v == value) offered = true;
+            if(!offered) problem = "not a value the camera offers";
+        }
+        if(!problem) {
+            list[0].SetCurrentValue(value);
+            err = SCRSDK::SetDeviceProperty(m_device_handle, &list[0]);
+            if(err) problem = "the camera rejected the change";
+        }
+        SCRSDK::ReleaseDeviceProperties(m_device_handle, list);
+        if(problem) return std::string("{\"ok\":false,\"error\":\"") + problem + "\"}";
+        printf("[daemon] property 0x%x -> %llu\n", code, (unsigned long long)value);
+    }
+    uint64_t cur = 0;
+    for(int i = 0; i < 12; ++i) {                    // the SDK's copy lags the camera
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        std::unique_lock<std::mutex> lk(g_sdk, std::defer_lock);
+        if(!lockSdkFor(lk, 300)) continue;
+        SCRSDK::CrDeviceProperty dp;
+        if(_getDeviceProperty(m_device_handle, code, &dp) == 0) {
+            cur = dp.GetCurrentValue();
+            if(cur == value) break;
+        }
+    }
+    std::ostringstream o;
+    o << "{\"ok\":" << (cur == value ? "true" : "false") << ",\"cur\":" << (unsigned long long)cur << "}";
+    return o.str();
+}
+
+static bool isLocal(const httplib::Request& req)
+{
+    return req.remote_addr == "127.0.0.1" || req.remote_addr == "::1";
+}
+
 void handle_request(const httplib::Request& req, httplib::Response& res)
 {
     res.set_chunked_content_provider(
@@ -890,6 +989,21 @@ void server_thread(httplib::Server& svr)
             return;
         }
         res.set_content(setExposure(req.get_param_value("prop"), value), "application/json");
+    });
+    // Diagnostics: this machine only (the daemon's port is reachable on the LAN).
+    svr.Get("/props", [](const httplib::Request& req, httplib::Response& res) {
+        if(!isLocal(req)) { res.status = 403; return; }
+        res.set_content(allPropsJson(), "application/json");
+    });
+    svr.Get("/prop/set", [](const httplib::Request& req, httplib::Response& res) {
+        if(!isLocal(req)) { res.status = 403; return; }
+        try {
+            uint32_t code = (uint32_t)std::stoul(req.get_param_value("code"), nullptr, 0);
+            uint64_t value = std::stoull(req.get_param_value("value"), nullptr, 0);
+            res.set_content(setAnyProp(code, value), "application/json");
+        } catch(const std::exception&) {
+            res.set_content("{\"ok\":false,\"error\":\"code and value must be numbers\"}", "application/json");
+        }
     });
     svr.Get("/status", [](const httplib::Request&, httplib::Response& res) {
         res.set_content(std::string("{\"connected\":") + (m_connected ? "true" : "false") +
