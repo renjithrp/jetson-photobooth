@@ -768,6 +768,18 @@ async def faces_find(selfie: UploadFile = File(...)) -> dict:
     return res
 
 
+# ---- screen-sized previews (TV review screen) -------------------------------
+@app.get("/previews/{rest:path}")
+async def preview_image(rest: str) -> FileResponse:
+    """A 1080p-screen-sized copy of a capture. Built when the photo is stored, so
+    the review screen never decodes the full-resolution original."""
+    loop = asyncio.get_running_loop()
+    p = await loop.run_in_executor(None, lambda: share.preview_for(f"/captures/{rest}"))
+    if p is None:
+        raise HTTPException(404, "not found")
+    return FileResponse(p, headers={"Cache-Control": "public, max-age=86400"})
+
+
 # ---- guest sharing (thumbnails / zip download / email / links) -------------
 @app.get("/thumbs/{rest:path}")
 async def thumb(rest: str) -> FileResponse:
@@ -1103,6 +1115,10 @@ async def delete_photos(body: dict, _: None = Depends(require_auth)) -> dict:
         removed += 1
         try:                                  # the cached thumbnail goes with it
             (thumbs / rel).with_suffix(".jpg").unlink()
+        except OSError:
+            pass
+        try:
+            (thumbs / rel).with_suffix(".preview.jpg").unlink()
         except OSError:
             pass
 

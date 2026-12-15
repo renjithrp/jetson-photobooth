@@ -367,7 +367,7 @@ function onEvent(ev){
     case "review":
       show("review");
       reportDisplayed(ev.capture_id);
-      L("reviewMain").src = (ev.images && ev.images[0]) || "";
+      L("reviewMain").src = ev.preview || (ev.images && ev.images[0]) || "";
       if (ev.qr){ L("qr").src = ev.qr; L("qrwrap").style.display="flex"; }
       else { L("qrwrap").style.display="none"; }
       break;

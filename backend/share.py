@@ -28,6 +28,12 @@ log = logging.getLogger("booth.share")
 
 THUMB_LONG_EDGE = 480          # px, long edge of gallery thumbnails
 THUMB_QUALITY = 78
+PREVIEW_LONG_EDGE = 1920       # px, long edge of the TV/iPad review image
+PREVIEW_QUALITY = 85
+# Ask the JPEG decoder for at least this size. libjpeg can decode straight to 1/2,
+# 1/4 or 1/8 scale, which is several times faster than a full decode; 1440 lets a
+# 26 MP frame (6240 px) come out at 1/4 = 1560 px, about what a 1080p screen shows.
+PREVIEW_MIN_DECODE = 1440
 EMAIL_LONG_EDGE = 2000         # px, long edge of email attachments
 EMAIL_QUALITY = 85
 MAX_SHARE_PHOTOS = 50          # cap any single guest request
@@ -77,6 +83,62 @@ def remove_session_thumbs(session: str) -> None:
     d = thumbs_dir() / session
     if d.is_dir():
         shutil.rmtree(d, ignore_errors=True)
+
+
+def _preview_path(rel: Path) -> Path:
+    return thumbs_dir() / rel.with_suffix(".preview.jpg")
+
+
+def preview_url(url_path: str) -> str:
+    """'/captures/<session>/<file>' -> '/previews/<session>/<file>'."""
+    return "/previews/" + url_path[len("/captures/"):]
+
+
+def _save_jpeg(im: Image.Image, dst: Path, quality: int) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(dst.name + ".tmp")
+    im.save(tmp, "JPEG", quality=quality)
+    tmp.replace(dst)
+
+
+def build_screen_images(url_path: str, want_preview: bool = True) -> Path | None:
+    """Make the gallery thumbnail — and, if wanted, the screen-sized preview — for a
+    capture from ONE reduced-size decode, right after the photo is stored, so the TV
+    and iPad never wait for a full-resolution decode. The original is not touched.
+    Returns the preview path (None when not wanted or the source is not a capture)."""
+    from PIL import ImageOps
+    src = resolve_capture(url_path)
+    if src is None:
+        return None
+    rel = src.relative_to(config.captures_dir().resolve())
+    need = PREVIEW_MIN_DECODE if want_preview else THUMB_LONG_EDGE
+    with Image.open(src) as im:
+        im.draft("RGB", (need, need * 2 // 3))      # no-op for non-JPEG sources
+        im = ImageOps.exif_transpose(im.convert("RGB"))
+        preview = None
+        if want_preview:
+            im.thumbnail((PREVIEW_LONG_EDGE, PREVIEW_LONG_EDGE))
+            preview = _preview_path(rel)
+            _save_jpeg(im, preview, PREVIEW_QUALITY)
+        im.thumbnail((THUMB_LONG_EDGE, THUMB_LONG_EDGE))
+        _save_jpeg(im, thumbs_dir() / rel.with_suffix(".jpg"), THUMB_QUALITY)
+    return preview
+
+
+def preview_for(url_path: str) -> Path | None:
+    """The screen-sized preview of a capture, building it if it is missing or older
+    than the photo (e.g. after a restart). Falls back to the original file."""
+    src = resolve_capture(url_path)
+    if src is None:
+        return None
+    dst = _preview_path(src.relative_to(config.captures_dir().resolve()))
+    try:
+        if dst.is_file() and dst.stat().st_mtime >= src.stat().st_mtime:
+            return dst
+        return build_screen_images(url_path) or src
+    except Exception as e:
+        log.warning("preview failed for %s: %s", src, e)
+        return src
 
 
 def thumb_for(url_path: str) -> Path | None:

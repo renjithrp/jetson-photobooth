@@ -51,19 +51,20 @@ STAGES: list[tuple[str, str]] = [
     ("first_bytes",            "not_observable"),  # 7
     ("transfer_done",          "daemon"),          # 8  SDK OnCompleteDownload
     ("stored",                 "measured"),        # 9  file is in the session folder
-    ("thumbnail_done",         "measured"),        # 10 (late: built on first request)
-    ("tv_displayed",           "client"),          # 11 (late)
-    ("face_detection_done",    "not_observable"),  # 12 InsightFace detects+embeds in one call
-    ("faces_done",             "measured"),        # 13 detection + embedding finished
-    ("indexed",                "measured"),        # 14 face index written
     ("gallery_available",      "inferred"),        # 15 = stored (the gallery lists the folder)
-    ("published",              "measured"),        # review event sent to TV and iPad
+    ("preview_done",           "measured"),        #    screen-sized preview written
+    ("thumbnail_done",         "measured"),        # 10 (late only if built on request)
+    ("published",              "measured"),        #    review event sent to TV and iPad
+    ("tv_displayed",           "client"),          # 11 (late)
     ("ipad_displayed",         "client"),          # 16 (late)
+    ("face_detection_done",    "not_observable"),  # 12 InsightFace detects+embeds in one call
+    ("faces_done",             "measured"),        # 13 (late: background) detect + embed done
+    ("indexed",                "measured"),        # 14 (late: background) face index written
     ("camera_ready",           "daemon"),          # 17 daemon released the camera
 ]
 KIND = dict(STAGES)
 ORDER = [name for name, _ in STAGES]
-LATE = ("thumbnail_done", "tv_displayed", "ipad_displayed")
+LATE = ("thumbnail_done", "tv_displayed", "ipad_displayed", "faces_done", "indexed")
 CLIENTS = {"tv": "tv_displayed", "ipad": "ipad_displayed"}
 
 _lock = threading.Lock()
@@ -238,7 +239,7 @@ class SessionTrace:
         self.wall = datetime.now().isoformat(timespec="milliseconds")
         self.shots: list[ShotTrace] = []
         self.shared: dict[str, float] = {}
-        self.faces = 0
+        self.faces = None        # known only later, in the background (see extra)
         self._cpu0 = _cpu_times()
         self._done = False
 
@@ -319,7 +320,9 @@ class SessionTrace:
             with _lock:
                 _recent[tr.capture_id] = {
                     "origin": tr.t.get("capture_request", self.trigger),
-                    "file": tr.file.get("name"), "session": self.session, "late": set()}
+                    "file": tr.file.get("name"), "session": self.session,
+                    # stages already timed in the record cannot be reported again
+                    "late": {n for n in LATE if n in tr.t or n in self.shared}}
                 while len(_recent) > _RECENT_MAX:
                     _recent.popitem(last=False)
             _append(rec)

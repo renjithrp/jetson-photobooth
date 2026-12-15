@@ -195,13 +195,13 @@ def test_a_real_session_is_logged_and_screens_can_report(admin):
     assert admin.post("/api/perf/displayed",
                       json={"capture_id": "nope", "client": "tv"}).json() == {"ok": False}
 
-    # first thumbnail request builds it, and that is logged too
+    # preview and thumbnail were built before the screens were told
+    assert sm["stored"] <= sm["preview_done"] <= sm["thumbnail_done"] <= sm["published"]
     url = f"/thumbs/{a['session']}/{a['file']['name']}"
     assert admin.get(url).status_code == 200
     rec = [r for r in perf.load() if r["capture_id"] == a["capture_id"]][0]
     assert rec["stages_ms"]["tv_displayed"] >= rec["stages_ms"]["published"]
-    assert rec["stages_ms"]["thumbnail_done"] is not None
-    assert rec["extra"]["thumbnail_done"]["build_ms"] >= 0
+    assert "thumbnail_done" not in rec.get("extra", {})       # not rebuilt on request
 
     s = admin.get("/api/perf/summary").json()
     assert s["captures"] == 2 and s["stages"]["tv_displayed"]["ms"]["n"] == 1
@@ -286,3 +286,133 @@ def test_daemon_capture_records_the_daemons_timings(tmp_path):
     assert sm["stored"] >= sm["transfer_done"]
     assert rec["daemon_http_overhead_ms"] >= 0
     assert rec["file"]["width"] == 320 and rec["throughput_mb_s"] > 0
+
+
+# ---- photo announced as soon as it is stored ---------------------------------
+def _capture_and_collect(admin, settings, until="idle"):
+    from backend.events import bus
+    admin.put("/api/settings", json=settings)
+    seen = []
+    orig = bus.publish
+    bus.publish = lambda ev: (seen.append(dict(ev, _t=time.monotonic())), orig(ev))[1]
+    try:
+        assert admin.post("/api/capture").json()["ok"] is True
+        _wait_for(lambda: any(e.get("type") == "indexed" for e in seen)
+                  and any(e.get("type") == until for e in seen))
+    finally:
+        bus.publish = orig
+    return seen
+
+
+_FAST = {"camera": {"backend": "mock"}, "preview": {"source": "mock"},
+         "overlay": {"enabled": False}, "ai": {"enabled": False},
+         "collage": {"enabled": False}, "faces": {"enabled": False},
+         "timer": {"countdown_seconds": 0, "num_shots": 1, "review_seconds": 0}}
+
+
+def test_review_comes_with_a_ready_preview_and_thumbnail(admin):
+    from PIL import Image
+    from backend import share
+    _fresh_log()
+    seen = _capture_and_collect(admin, _FAST)
+    types = [e["type"] for e in seen]
+    assert "processing" not in types                 # nothing to process: no spinner
+    review = next(e for e in seen if e["type"] == "review")
+    assert review["preview"] == review["images"][0].replace("/captures/", "/previews/")
+    # both files already exist when the screens are told
+    rel = review["images"][0][len("/captures/"):]
+    thumb = (share.thumbs_dir() / rel).with_suffix(".jpg")
+    prev = (share.thumbs_dir() / rel).with_suffix(".preview.jpg")
+    assert thumb.is_file() and prev.is_file()
+    assert max(Image.open(thumb).size) == share.THUMB_LONG_EDGE
+    assert max(Image.open(prev).size) <= share.PREVIEW_LONG_EDGE
+    r = admin.get(review["preview"])
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
+    # the original is untouched and still served
+    orig = config.captures_dir() / rel
+    assert Image.open(orig).size == (1280, 853)
+    assert admin.get(review["images"][0]).status_code == 200
+
+
+def test_indexed_follows_review_and_is_not_a_screen_state(admin):
+    from backend.events import bus
+    seen = _capture_and_collect(admin, _FAST)
+    types = [e["type"] for e in seen]
+    assert types.index("review") < types.index("indexed")
+    idx = next(e for e in seen if e["type"] == "indexed")
+    review = next(e for e in seen if e["type"] == "review")
+    assert idx["session"] == review["session"] and idx["capture_id"] == review["capture_id"]
+    assert idx["faces"] is None                       # face grouping is off
+    assert bus.last_state.get("type") != "indexed"    # a reconnecting screen gets a state
+
+
+def test_slow_face_grouping_does_not_delay_the_photo(admin, monkeypatch):
+    """Face grouping taking a second must not hold back the review screen."""
+    from backend import faces
+    from backend.face_index import index as face_index
+    _fresh_log()
+
+    class SlowEngine(faces.FaceEngine):
+        def available(self):
+            return True, "ready"
+
+        def embed_image(self, path):
+            time.sleep(1.0)
+            v = [0.0] * 512
+            v[0] = 1.0
+            return [v]
+
+    monkeypatch.setattr(faces, "make_face_engine", lambda s: SlowEngine())
+    before = face_index.stats()["faces"]
+    seen = _capture_and_collect(admin, dict(_FAST, faces={"enabled": True}))
+    review = next(e for e in seen if e["type"] == "review")
+    idx = next(e for e in seen if e["type"] == "indexed")
+    assert idx["_t"] - review["_t"] >= 0.9            # the slow part came afterwards
+    assert idx["faces"] == 1 and face_index.stats()["faces"] == before + 1
+    rec = perf.load()[-1]
+    sm = rec["stages_ms"]
+    assert sm["published"] < 900                      # announced long before faces finished
+    assert sm["faces_done"] >= sm["published"] + 900 and sm["indexed"] >= sm["faces_done"]
+    assert rec["extra"]["faces_done"] == {"faces": 1}
+    face_index.remove_session(review["session"])
+
+
+def test_effects_still_finish_before_the_photo_is_shown(admin, tmp_path):
+    """An overlay changes the picture, so the screens must get the finished one."""
+    from PIL import Image
+    frame = tmp_path / "frame.png"
+    Image.new("RGBA", (64, 64), (255, 0, 0, 255)).save(frame)
+    seen = _capture_and_collect(admin, dict(
+        _FAST, overlay={"enabled": True, "apply_to": "each", "frame_png": str(frame)}))
+    admin.put("/api/settings", json={"overlay": {"enabled": False, "frame_png": ""}})
+    types = [e["type"] for e in seen]
+    assert types.index("processing") < types.index("review")
+    review = next(e for e in seen if e["type"] == "review")
+    from backend import share
+    prev = (share.thumbs_dir() / review["images"][0][len("/captures/"):]).with_suffix(".preview.jpg")
+    r, g, b = Image.open(prev).convert("RGB").getpixel((10, 10))
+    assert r > 200 and g < 60 and b < 60              # the preview shows the overlay
+
+
+def test_stored_photo_is_flushed_to_disk(tmp_path, monkeypatch):
+    import os
+    from backend import camera
+    f = tmp_path / "shot.jpg"
+    f.write_bytes(b"x")
+    synced = []
+    real = os.fsync
+    monkeypatch.setattr(os, "fsync", lambda fd: (synced.append(os.fstat(fd).st_ino), real(fd))[1])
+    camera.make_durable(f)
+    assert synced == [f.stat().st_ino, tmp_path.stat().st_ino]    # the file, then its folder
+    camera.make_durable(tmp_path / "missing.jpg")                 # never raises
+
+
+def test_deleting_a_photo_removes_its_preview(admin):
+    from backend import share
+    seen = _capture_and_collect(admin, _FAST)
+    review = next(e for e in seen if e["type"] == "review")
+    rel = review["images"][0][len("/captures/"):]
+    prev = (share.thumbs_dir() / rel).with_suffix(".preview.jpg")
+    assert prev.is_file()
+    assert admin.post("/api/gallery/delete", json={"photos": review["images"]}).status_code == 200
+    assert not prev.exists()

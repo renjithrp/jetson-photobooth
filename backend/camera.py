@@ -150,6 +150,23 @@ class SonyCamera(CameraBackend):
         return out
 
 
+def make_durable(path: Path) -> None:
+    """Flush a freshly stored photo, and the folder entry that names it, to disk.
+    Until this returns, a power cut could still lose the file — so it runs before
+    the photo is announced to any screen. Best-effort: a filesystem that cannot
+    fsync a directory must not fail the capture."""
+    import os
+    for target, flags in ((path, os.O_RDONLY), (path.parent, os.O_RDONLY)):
+        try:
+            fd = os.open(str(target), flags)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        except OSError:
+            pass
+
+
 def daemon_prefocus(settings: Settings) -> None:
     """Best-effort pre-focus via the daemon's /prefocus: locks S1, waits for focus,
     and HOLDS it so the capture a moment later skips its AF wait — the shutter fires
@@ -209,6 +226,7 @@ def daemon_capture(settings: Settings, dest_dir: Path, count: int,
             src = outdir / name
             dst = dest_dir / f"shot_{i+1:02d}_{_ts()}{src.suffix}"
             shutil.move(str(src), str(dst))
+            make_durable(dst)
             out.append(dst)
             if shot_trace is not None and name == new[0]:
                 shot_trace.stored(dst)
