@@ -328,7 +328,9 @@ struct BoothView: View {
             if let t = recentThumb {
                 AsyncImage(url: booth.url(t.replacingOccurrences(of: "/captures/", with: "/thumbs/"))) { img in
                     img.resizable().scaledToFill()
+                        .onAppear { booth.reportDisplayed(thumb: t) }   // latency log
                 } placeholder: { Color.gray.opacity(0.3) }
+                .id(t)      // a new photo is a new view, so onAppear fires for each one
             } else {
                 Image(systemName: "photo.on.rectangle").font(.title).foregroundStyle(.white)
                     .frame(maxWidth: .infinity, maxHeight: .infinity).background(.black.opacity(0.45))

@@ -32,7 +32,7 @@ from fastapi.responses import (FileResponse, HTMLResponse, RedirectResponse,
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
-from . import (autotune, exposure, auth, config, consent, face_index, faces, gestures, liveview, printing,
+from . import (autotune, exposure, auth, config, consent, face_index, faces, gestures, liveview, perf, printing,
                share, uploaders, wifi)
 from .sync import worker as sync_worker
 from .auth import require_auth
@@ -690,6 +690,34 @@ async def preview_stream(request: Request) -> StreamingResponse:
     src = liveview.make_source(s)
     return StreamingResponse(liveview.stream(request, src.read_jpeg, s.preview.fps, src.close),
                              media_type=media)
+
+
+# ---- capture latency log -------------------------------------------------
+@app.post("/api/perf/displayed")
+async def perf_displayed(body: dict) -> dict:
+    """A screen (the TV kiosk or the iPad) reports that a new photo is on screen.
+    Open to guests' screens, so it only accepts a capture the booth just took, a
+    known client name, and the first report per screen."""
+    cid = str(body.get("capture_id") or "")[:80]
+    client = str(body.get("client") or "")
+    ms = body.get("client_ms")
+    ok = perf.displayed(cid, client, ms if isinstance(ms, (int, float)) else None)
+    return {"ok": ok}
+
+
+@app.get("/api/perf/summary")
+async def perf_summary(last: int = Query(0, ge=0, le=100000),
+                       _: None = Depends(require_auth)) -> dict:
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(
+        None, lambda: perf.summarise(perf.load(last=last or None)))
+
+
+@app.get("/api/perf/captures")
+async def perf_captures(last: int = Query(50, ge=1, le=5000),
+                        _: None = Depends(require_auth)) -> list[dict]:
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, lambda: perf.load(last=last))
 
 
 # ---- faces (group photos by person) --------------------------------------

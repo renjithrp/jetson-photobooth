@@ -2,6 +2,7 @@
 #include "httplib.h"  // https://github.com/yhirose/cpp-httplib
 
 #include <arpa/inet.h>   // inet_addr for the Wi-Fi/network camera fallback
+#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -93,6 +94,27 @@ static long long _nowMs()
     return std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
+
+// ---- capture timing (latency log) ----
+// Monotonic microseconds. Each /capture reports its stages as milliseconds since the
+// request arrived; the backend (backend/perf.py) places them on its own timeline.
+static long long _nowUs()
+{
+    return std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+std::atomic<long long> g_dlDoneUs(0);   // set by OnCompleteDownload
+struct CapTiming {
+    long long req = 0;      // /capture received
+    long long locked = 0;   // SDK mutex taken (live view out of the way)
+    long long af = 0;       // focus wait over (or skipped: pre-focus was held)
+    long long s2down = 0;   // about to hand S2 "down" to the SDK
+    long long s2ack = 0;    // that SDK call returned
+    long long dl = 0;       // OnCompleteDownload fired
+    long long ready = 0;    // camera released for the next capture
+    bool prefocus = false;
+    int s2err = 0;
+};
 
 std::mutex m_focusPromiseMutex;
 std::promise<void>* m_focusPromise = nullptr;
@@ -213,6 +235,7 @@ public:
 
     void OnCompleteDownload(CrChar* filename, CrInt32u type )
     {
+        g_dlDoneUs = _nowUs();          // before any I/O, so the log line doesn't skew it
         CrCout << "OnCompleteDownload:" << filename << "\n";
         std::lock_guard<std::mutex> lock(m_dlPromiseMutex);
         m_lastFile = std::string((char*)filename);
@@ -555,9 +578,10 @@ bool streamLiveview(size_t offset, httplib::DataSink &sink)
 
 // AF + shutter + wait for the image to download to the host. Holds the SDK mutex
 // so live view pauses only for the duration of the shot (no session hand-off).
-bool doCapture(std::string& outFile)
+bool doCapture(std::string& outFile, CapTiming& tm)
 {
     std::lock_guard<std::mutex> sdklock(g_sdk);
+    tm.locked = _nowUs();
     g_capturing = true;
     bool ok = false;
     SCRSDK::CrDeviceProperty devProp;
@@ -579,6 +603,8 @@ bool doCapture(std::string& outFile)
     } else {
         printf("[daemon] capture using pre-focus hold (AF wait skipped)\n");
     }
+    tm.prefocus = preHeld;
+    tm.af = _nowUs();
 
     // --- shutter: S2 down/up, wait for download to host ---
     {
@@ -589,7 +615,10 @@ bool doCapture(std::string& outFile)
             m_lastFile.clear();
             m_dlPromise = &dp;
         }
-        SCRSDK::SendCommand(m_device_handle, SCRSDK::CrCommandId_Release, SCRSDK::CrCommandParam_Down);
+        g_dlDoneUs = 0;
+        tm.s2down = _nowUs();
+        tm.s2err = (int)SCRSDK::SendCommand(m_device_handle, SCRSDK::CrCommandId_Release, SCRSDK::CrCommandParam_Down);
+        tm.s2ack = _nowUs();
         std::this_thread::sleep_for(std::chrono::milliseconds(35));
         SCRSDK::SendCommand(m_device_handle, SCRSDK::CrCommandId_Release, SCRSDK::CrCommandParam_Up);
         // release S1
@@ -602,10 +631,12 @@ bool doCapture(std::string& outFile)
         if(st == std::future_status::ready) {
             outFile = m_lastFile;
             ok = true;
+            tm.dl = g_dlDoneUs.load();
         }
     }
 
     g_capturing = false;
+    tm.ready = _nowUs();
     return ok;
 }
 
@@ -811,12 +842,30 @@ void handle_request(const httplib::Request& req, httplib::Response& res)
 void server_thread(httplib::Server& svr)
 {
     svr.Get("/", handle_request);                 // MJPEG live view
-    svr.Get("/capture", [](const httplib::Request&, httplib::Response& res) {
+    svr.Get("/capture", [](const httplib::Request& req, httplib::Response& res) {
         std::string f;
-        bool ok = doCapture(f);
+        CapTiming tm;
+        tm.req = _nowUs();
+        bool ok = doCapture(f, tm);
+        // Milliseconds since the request arrived; -1 = that stage did not happen.
+        auto ms = [&tm](long long t) { return t ? (double)(t - tm.req) / 1000.0 : -1.0; };
+        char timing[320];
+        snprintf(timing, sizeof(timing),
+                 "{\"lock_ms\":%.1f,\"af_ms\":%.1f,\"s2_down_ms\":%.1f,\"s2_ack_ms\":%.1f,"
+                 "\"download_ms\":%.1f,\"ready_ms\":%.1f,\"prefocus\":%s,\"s2_err\":%d}",
+                 ms(tm.locked), ms(tm.af), ms(tm.s2down), ms(tm.s2ack), ms(tm.dl),
+                 ms(tm.ready), tm.prefocus ? "true" : "false", tm.s2err);
+        // The id comes from the backend only to tie this log line to its record;
+        // keep it to characters that are safe to print.
+        std::string id = req.has_param("id") ? req.get_param_value("id") : "-";
+        if(id.size() > 80) id.resize(80);
+        for(char& c : id)
+            if(!(isalnum((unsigned char)c) || c == '_' || c == '-')) c = '_';
+        printf("[perf] id=%s ok=%d timing=%s\n", id.c_str(), ok ? 1 : 0, timing);
         // escape backslashes for JSON (Windows paths); Linux paths are clean
         res.set_content(std::string("{\"ok\":") + (ok ? "true" : "false") +
-                        ",\"file\":\"" + f + "\"}", "application/json");
+                        ",\"file\":\"" + f + "\",\"timing\":" + timing + "}",
+                        "application/json");
     });
     svr.Get("/focus", [](const httplib::Request&, httplib::Response& res) {
         bool ok = doFocus();

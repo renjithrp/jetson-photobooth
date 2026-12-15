@@ -29,6 +29,20 @@ enum BoothState: Equatable {
     /// Decode one websocket frame. Returns nil for frames that aren't UI states
     /// (gesture telemetry, settings notifications, pings, anything unknown), so the
     /// caller keeps the state it has.
+    /// The capture ID carried by a review event ("session_20261212_143015_01"), used
+    /// only for the booth's latency log. Nil for other events and older booths.
+    static func captureID(_ data: Data) -> String? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              obj["type"] as? String == "review" else { return nil }
+        return obj["capture_id"] as? String
+    }
+
+    /// "session_20261212_143015_01" -> "session_20261212_143015" (drops the shot number).
+    static func session(ofCaptureID id: String) -> String? {
+        guard let cut = id.lastIndex(of: "_"), cut > id.startIndex else { return nil }
+        return String(id[..<cut])
+    }
+
     static func parse(_ data: Data) -> BoothState? {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let type = obj["type"] as? String else { return nil }

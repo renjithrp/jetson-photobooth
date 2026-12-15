@@ -13,6 +13,7 @@ import re
 import smtplib
 import subprocess
 import tempfile
+import time
 import zipfile
 from email.message import EmailMessage
 from email.utils import formataddr
@@ -20,7 +21,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import config, uploaders
+from . import config, perf, uploaders
 from .models import Settings
 
 log = logging.getLogger("booth.share")
@@ -92,12 +93,14 @@ def thumb_for(url_path: str) -> Path | None:
         if dst.is_file() and dst.stat().st_mtime >= src.stat().st_mtime:
             return dst
         dst.parent.mkdir(parents=True, exist_ok=True)
+        started = time.monotonic()
         with Image.open(src) as im:
             im = im.convert("RGB")
             im.thumbnail((THUMB_LONG_EDGE, THUMB_LONG_EDGE))
             tmp = dst.with_suffix(".tmp.jpg")
             im.save(tmp, "JPEG", quality=THUMB_QUALITY)
             tmp.replace(dst)
+        perf.thumbnail_built(url_path, (time.monotonic() - started) * 1000.0)
         return dst
     except Exception as e:
         log.warning("thumbnail failed for %s: %s", src, e)

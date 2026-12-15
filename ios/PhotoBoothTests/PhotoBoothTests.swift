@@ -341,3 +341,18 @@ final class PhotoAlbumTests: XCTestCase {
         XCTAssertEqual(PhotoAlbum.normalized(String(repeating: "a", count: 90)).count, 60)
     }
 }
+
+final class LatencyLogTests: XCTestCase {
+    func testCaptureIDComesOnlyFromReviewEvents() {
+        let review = Data(#"{"type":"review","session":"session_20261212_143015","capture_id":"session_20261212_143015_01"}"#.utf8)
+        XCTAssertEqual(BoothState.captureID(review), "session_20261212_143015_01")
+        XCTAssertNil(BoothState.captureID(Data(#"{"type":"idle","capture_id":"x_01"}"#.utf8)))
+        XCTAssertNil(BoothState.captureID(Data(#"{"type":"review","session":"s"}"#.utf8)))   // older booth
+    }
+
+    func testSessionOfCaptureID() {
+        XCTAssertEqual(BoothState.session(ofCaptureID: "session_20261212_143015_01"),
+                       "session_20261212_143015")
+        XCTAssertNil(BoothState.session(ofCaptureID: "nounderscore"))
+    }
+}

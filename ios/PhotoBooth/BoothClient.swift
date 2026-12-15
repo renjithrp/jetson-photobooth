@@ -38,6 +38,10 @@ final class BoothClient: ObservableObject {
     @Published var liveConnected = false
     /// Bumped each time a session finishes with new photos (review event).
     @Published var captureCount = 0
+    /// The capture announced by the last review event, until this iPad has reported
+    /// showing it (see `reportDisplayed`).
+    private var reviewCaptureID: String?
+    private var reviewReceived = Date()
 
     /// Is a capture session running? Live state when we have it, else the last poll.
     var sessionActive: Bool { liveConnected ? live.isActive : (status?.busy ?? false) }
@@ -245,7 +249,12 @@ final class BoothClient: ObservableObject {
             if !liveConnected { liveConnected = true }
             guard let state = BoothState.parse(data), state != live else { continue }
             live = state
-            if state == .review { captureCount += 1 }
+            if state == .review {
+                // remember which capture this is, for the latency log
+                reviewCaptureID = BoothState.captureID(data)
+                reviewReceived = Date()
+                captureCount += 1
+            }
             if state == .idle { await refresh() }
         }
     }
@@ -326,6 +335,24 @@ final class BoothClient: ObservableObject {
 
     // MARK: - wifi info (QR self-download flow)
     func wifiInfo() async -> WifiInfo? { await get("/api/wifi/info") }
+
+    // MARK: - latency log
+    /// Tell the booth that the newest photo's thumbnail is now on this screen. The
+    /// booth logs when the message arrives; `client_ms` is this iPad's own measure
+    /// from the review event to the image appearing. Sent once per capture, and only
+    /// when the image shown really is that capture's.
+    func reportDisplayed(thumb: String) {
+        guard let id = reviewCaptureID,
+              let session = BoothState.session(ofCaptureID: id),
+              thumb.contains("/\(session)/") else { return }
+        reviewCaptureID = nil
+        let ms = Int(Date().timeIntervalSince(reviewReceived) * 1000)
+        Task {
+            let _: OkResult? = await post("/api/perf/displayed",
+                                          body: DisplayedReport(capture_id: id, client: "ipad",
+                                                                client_ms: ms))
+        }
+    }
 
     // MARK: - gallery
     /// All photos on the booth, newest session first (real files only — no deleted).
@@ -573,4 +600,11 @@ private struct AnyEncodable: Encodable {
 struct TempFiles: Identifiable {
     let id = UUID()
     let urls: [URL]
+}
+
+/// Body of POST /api/perf/displayed.
+struct DisplayedReport: Encodable {
+    let capture_id: String
+    let client: String
+    let client_ms: Int
 }

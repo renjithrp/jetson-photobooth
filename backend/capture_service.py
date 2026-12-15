@@ -11,7 +11,7 @@ from typing import Callable
 
 import qrcode
 
-from . import config, processing, uploaders
+from . import config, perf, processing, uploaders
 from .camera import CaptureError, daemon_capture, daemon_prefocus, make_camera
 from .events import bus
 
@@ -147,7 +147,17 @@ class CaptureService:
         session_id = "session_" + datetime.now().strftime("%Y%m%d_%H%M%S")
         sess_dir = config.captures_dir(s) / session_id
         sess_dir.mkdir(parents=True, exist_ok=True)
+        trace = perf.SessionTrace(session_id, source)
+        try:
+            await self._session_body(s, loop, source, session_id, sess_dir, trace)
+        except SessionCancelled:
+            raise                                   # called off: not a capture at all
+        except BaseException as e:
+            trace.finish(self._queue_depth(), ok=False, error=str(e) or type(e).__name__)
+            raise
 
+    async def _session_body(self, s, loop, source: str, session_id: str,
+                            sess_dir: Path, trace: "perf.SessionTrace") -> None:
         try:
             # countdown
             self._counting = True
@@ -183,11 +193,14 @@ class CaptureService:
             # via its /capture endpoint (one shared session — live view just pauses briefly).
             if s.camera.backend == "sony" and s.preview.source == "sony_http":
                 shots = await loop.run_in_executor(
-                    None, lambda: daemon_capture(s, sess_dir, s.timer.num_shots, on_shot))
+                    None, lambda: daemon_capture(s, sess_dir, s.timer.num_shots, on_shot,
+                                                 trace))
             else:
                 cam = make_camera(s)
+                requested_at = time.monotonic()
                 shots = await loop.run_in_executor(
                     None, lambda: cam.capture(sess_dir, s.timer.num_shots, on_shot))
+                trace.adopt(shots, requested_at)
         except BaseException:
             self._counting = False
             # A failed (or cancelled) capture must not leave an empty session folder
@@ -262,9 +275,12 @@ class CaptureService:
                     primary = self._url(finals[0], s)
                     embs = await loop.run_in_executor(
                         None, lambda: [e for shot in shots for e in eng.embed_image(shot)])
+                    trace.faces = len(embs)
+                    trace.mark("faces_done")
                     if embs:
                         face_index.add_faces(session_id, primary, embs, s.faces.match_threshold)
                         print(f"[faces] indexed {len(embs)} face(s) for {session_id}")
+                    trace.mark("indexed")
             except Exception as e:
                 print(f"[faces] indexing failed: {e}")
 
@@ -299,6 +315,7 @@ class CaptureService:
         bus.publish({
             "type": "review",
             "session": session_id,
+            "capture_id": trace.capture_id,
             "message": s.general.thanks_message,
             "images": [self._url(p, s) for p in finals],
             "all_shots": [self._url(p, s) for p in shots],
@@ -307,6 +324,8 @@ class CaptureService:
             "uploads": upload_results,
             "review_seconds": s.timer.review_seconds,
         })
+        trace.mark("published")
+        trace.finish(self._queue_depth())
 
         self._prune(s)
         await asyncio.sleep(s.timer.review_seconds)
@@ -338,6 +357,16 @@ class CaptureService:
             print(f"[print] reprint failed: {res.get('error')}")
 
     # ---- helpers ----------------------------------------------------------
+    def _queue_depth(self) -> dict:
+        """Work waiting behind this capture, for the latency log."""
+        out = {"background_tasks": len(self._tasks)}
+        try:
+            from .sync import worker as sync_worker
+            out["sync_pending"] = sync_worker.status().get("pending", 0)
+        except Exception:
+            pass
+        return out
+
     def _url(self, path: Path, s) -> str:
         root = config.captures_dir(s)
         rel = path.relative_to(root)

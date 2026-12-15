@@ -166,7 +166,8 @@ def daemon_prefocus(settings: Settings) -> None:
 
 
 def daemon_capture(settings: Settings, dest_dir: Path, count: int,
-                   on_shot: Callable[[int], None] | None = None) -> list[Path]:
+                   on_shot: Callable[[int], None] | None = None,
+                   trace=None) -> list[Path]:
     """Capture via the unified camera daemon's /capture endpoint (one camera session
     shared with live view — no stop/start). The daemon does AF + shutter + download
     into capture_output_dir; we move the new file(s) into the session dir."""
@@ -184,15 +185,21 @@ def daemon_capture(settings: Settings, dest_dir: Path, count: int,
         if on_shot:
             on_shot(i + 1)
         before = {p.name for p in outdir.iterdir() if p.is_file()}
+        shot_trace = trace.shot(i + 1) if trace is not None else None
+        sent_at = time.monotonic()
         try:
             # context-managed so the socket is always released, even on a slow/failed
             # transfer — otherwise fds leak across an event day of captures.
+            # The id is only for the daemon's own log line; an older daemon ignores it.
+            query = f"?id={shot_trace.capture_id}" if shot_trace is not None else ""
             with urllib.request.urlopen(
-                    base + "/capture",
+                    base + "/capture" + query,
                     timeout=settings.camera.capture_timeout_seconds + 10) as r:
                 data = json.loads(r.read().decode())
         except Exception as e:
             raise CaptureError(f"daemon capture request failed: {e}")
+        if shot_trace is not None:
+            shot_trace.daemon(data.get("timing"), sent_at, time.monotonic())
         if not data.get("ok"):
             raise CaptureError("camera capture failed (autofocus or transfer)")
         new = sorted(set(p.name for p in outdir.iterdir() if p.is_file()) - before)
@@ -203,6 +210,8 @@ def daemon_capture(settings: Settings, dest_dir: Path, count: int,
             dst = dest_dir / f"shot_{i+1:02d}_{_ts()}{src.suffix}"
             shutil.move(str(src), str(dst))
             out.append(dst)
+            if shot_trace is not None and name == new[0]:
+                shot_trace.stored(dst)
     return out
 
 

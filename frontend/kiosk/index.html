@@ -337,6 +337,23 @@ async function pollGuests(){
   }catch(e){}
 }
 
+// Latency log: tell the booth when the new photo is actually drawn on this screen.
+// decode() resolves once the image is decoded and ready to paint; where it is
+// missing, the load event is the closest signal.
+function reportDisplayed(captureId){
+  if(!captureId) return;
+  const img = L("reviewMain"), t0 = performance.now();
+  img.onload = () => {
+    img.onload = null;
+    const send = () => fetch("/api/perf/displayed", {method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({capture_id: captureId, client: "tv",
+                            client_ms: Math.round(performance.now() - t0)})}).catch(()=>{});
+    (img.decode ? img.decode().catch(()=>{}) : Promise.resolve())
+      .then(() => requestAnimationFrame(send));
+  };
+}
+
 function onEvent(ev){
   switch(ev.type){
     case "idle": show("idle"); scheduleAttract(); break;
@@ -349,6 +366,7 @@ function onEvent(ev){
     case "processing": show("processing"); break;
     case "review":
       show("review");
+      reportDisplayed(ev.capture_id);
       L("reviewMain").src = (ev.images && ev.images[0]) || "";
       if (ev.qr){ L("qr").src = ev.qr; L("qrwrap").style.display="flex"; }
       else { L("qrwrap").style.display="none"; }
