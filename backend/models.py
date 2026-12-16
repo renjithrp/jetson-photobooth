@@ -7,7 +7,7 @@ new fields added in later versions appear automatically.
 from __future__ import annotations
 
 from typing import Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class GeneralSettings(BaseModel):
@@ -109,6 +109,29 @@ class TimerSettings(BaseModel):
     # seconds so there is nothing to look at but the number. Independent of the
     # "blackout" position, which is this plus centring.
     countdown_black_background: bool = False
+    # Ring-light countdown: instead of a parked number, a glowing ring (with the
+    # number inside) crosses the kiosk screen one step per count, from a start point
+    # to an end point. A real ring light sits in front of the lens, so the end point
+    # is set next to the camera and the moving ring walks the guests' eyes onto it.
+    # Takes over from countdown_position while on.
+    countdown_ring: bool = False
+    # Centre of the ring on the first and on the last count, in % of the screen's
+    # width (x) and height (y). Any pair of points: across, up/down, diagonal.
+    countdown_ring_start_x: float = Field(86.0, ge=0, le=100)
+    countdown_ring_start_y: float = Field(50.0, ge=0, le=100)
+    countdown_ring_end_x: float = Field(14.0, ge=0, le=100)
+    countdown_ring_end_y: float = Field(50.0, ge=0, le=100)
+    # Ring diameter in % of the screen's height.
+    countdown_ring_size: int = Field(46, ge=10, le=100)
+
+    @field_validator("countdown_ring", mode="before")
+    @classmethod
+    def _ring_was_a_side(cls, v):
+        # The first version stored the camera's side ("off"/"left"/"right"). A value
+        # the model rejects would throw away the whole settings file, so map it.
+        if isinstance(v, str):
+            return v.strip().lower() in ("left", "right", "on", "true", "1", "yes")
+        return v
 
 
 class CameraSettings(BaseModel):

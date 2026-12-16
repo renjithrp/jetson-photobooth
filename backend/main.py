@@ -718,6 +718,51 @@ async def booth_stats(day: str = Query("", max_length=10),
     return out
 
 
+# ---- ring-light countdown: aiming it from the admin console ---------------
+_kiosk_screen: dict | None = None      # the TV's page size, as the kiosk reported it
+
+
+@app.post("/api/kiosk/screen")
+async def kiosk_screen_report(body: dict, request: Request) -> dict:
+    """The kiosk page says how big the TV is, so the admin console can draw the
+    ring's path to scale. Only the booth's own browser counts: anyone else who
+    opens the kiosk page (a phone, say) has a different screen."""
+    global _kiosk_screen
+    host = request.client.host if request.client else ""
+    w, h = body.get("w"), body.get("h")
+    if host not in ("127.0.0.1", "::1", "localhost") or not all(
+            isinstance(v, (int, float)) and 100 <= v <= 20000 for v in (w, h)):
+        return {"ok": False}
+    _kiosk_screen = {"w": int(w), "h": int(h)}
+    return {"ok": True}
+
+
+@app.get("/api/kiosk/screen")
+async def kiosk_screen(_: None = Depends(require_auth)) -> dict:
+    return {"screen": _kiosk_screen}
+
+
+@app.post("/api/kiosk/ring-preview")
+async def kiosk_ring_preview(body: dict, _: None = Depends(require_auth)) -> dict:
+    """Play the ring countdown on the TV with the values being edited, without
+    taking a photo and without saving them."""
+    if service.busy:
+        return {"ok": False, "error": "The booth is taking a photo. Try again in a moment."}
+    t = config.load().timer
+
+    def num(key: str, lo: float, hi: float, default: float) -> float:
+        v = body.get(key)
+        return min(hi, max(lo, float(v))) if isinstance(v, (int, float)) else default
+    ring = {"start_x": num("start_x", 0, 100, t.countdown_ring_start_x),
+            "start_y": num("start_y", 0, 100, t.countdown_ring_start_y),
+            "end_x": num("end_x", 0, 100, t.countdown_ring_end_x),
+            "end_y": num("end_y", 0, 100, t.countdown_ring_end_y),
+            "size": num("size", 10, 100, t.countdown_ring_size)}
+    seconds = int(num("seconds", 1, 10, min(10, max(1, t.countdown_seconds))))
+    bus.publish({"type": "ring_preview", "ring": ring, "seconds": seconds})
+    return {"ok": True, "ring": ring, "seconds": seconds}
+
+
 # ---- capture latency log -------------------------------------------------
 @app.post("/api/perf/displayed")
 async def perf_displayed(body: dict) -> dict:

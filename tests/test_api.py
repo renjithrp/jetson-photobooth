@@ -371,3 +371,43 @@ def test_capture_flow_mock(admin):
         time.sleep(0.2)
     assert images, "capture did not produce a photo"
     assert images[0].startswith("/captures/")
+
+
+def test_ring_light_countdown_setting(admin):
+    t = admin.get("/api/settings").json()["timer"]
+    assert t["countdown_ring"] is False                                   # off by default
+    assert (t["countdown_ring_start_x"], t["countdown_ring_end_x"], t["countdown_ring_size"]) == (86.0, 14.0, 46)
+    r = admin.put("/api/settings", json={"timer": {
+        "countdown_ring": True, "countdown_ring_start_x": 50, "countdown_ring_start_y": 12.5,
+        "countdown_ring_end_x": 8.5, "countdown_ring_end_y": 90, "countdown_ring_size": 30}})
+    t = r.json()["timer"]
+    assert r.status_code == 200 and t["countdown_ring"] is True
+    assert (t["countdown_ring_start_y"], t["countdown_ring_end_x"], t["countdown_ring_size"]) == (12.5, 8.5, 30)
+    for bad in ({"countdown_ring_size": 5}, {"countdown_ring_end_x": 101}, {"countdown_ring_start_y": -1}):
+        assert admin.put("/api/settings", json={"timer": bad}).status_code != 200
+    admin.put("/api/settings", json={"timer": {
+        "countdown_ring": False, "countdown_ring_start_x": 86, "countdown_ring_start_y": 50,
+        "countdown_ring_end_x": 14, "countdown_ring_end_y": 50, "countdown_ring_size": 46}})
+
+
+def test_ring_setting_saved_by_the_first_version_still_loads():
+    # It used to be the camera's side. A value the model rejects would reset every setting.
+    from backend.models import Settings
+    assert Settings.model_validate({"timer": {"countdown_ring": "left"}}).timer.countdown_ring is True
+    assert Settings.model_validate({"timer": {"countdown_ring": "off"}}).timer.countdown_ring is False
+
+
+def test_ring_preview_and_screen_report(admin):
+    from fastapi.testclient import TestClient
+    from backend.main import app
+    assert admin.get("/api/kiosk/screen").json() == {"screen": None}
+    r = admin.post("/api/kiosk/ring-preview", json={
+        "start_x": 500, "start_y": 10, "end_x": 20, "end_y": "x", "size": 3, "seconds": 99}).json()
+    assert r["ok"] and r["seconds"] == 10
+    assert r["ring"] == {"start_x": 100, "start_y": 10, "end_x": 20, "end_y": 50.0, "size": 10}
+    anon = TestClient(app)        # no PIN
+    if True:
+        assert anon.post("/api/kiosk/ring-preview", json={}).status_code == 401
+        assert anon.get("/api/kiosk/screen").status_code == 401
+        # only the booth's own browser may say how big the TV is
+        assert anon.post("/api/kiosk/screen", json={"w": 2560, "h": 1080}).json() == {"ok": False}

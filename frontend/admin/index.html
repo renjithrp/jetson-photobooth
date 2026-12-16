@@ -53,6 +53,24 @@
     padding:.55rem .9rem; border-radius:.6rem; font-weight:600; font-size:.85rem;
     color:#fff; background:var(--teal); cursor:pointer; border:none; transition:.15s; }
   .btn:hover{ background:#0b5e57; }
+  /* ---- ring-light countdown editor ---- */
+  .rg-wrap{ display:grid; gap:1rem 1.5rem; margin-top:.9rem; }
+  @media(min-width:860px){ .rg-wrap{ grid-template-columns:minmax(0,1.5fr) minmax(0,1fr); } }
+  .rg-stage{ position:relative; width:100%; background:#0b0f14; border-radius:.6rem; overflow:hidden;
+             touch-action:none; user-select:none; -webkit-user-select:none; cursor:default; aspect-ratio:16/9; }
+  .rg-stage svg{ position:absolute; inset:0; width:100%; height:100%; display:block; }
+  .rg-stage text{ font-family:inherit; font-weight:700; }
+  .rg-stage .h{ cursor:grab; } .rg-stage.drag, .rg-stage.drag .h{ cursor:grabbing; }
+  #ringLive{ transition:transform .6s cubic-bezier(.2,.75,.2,1); }
+  .rg-info{ font-size:.8rem; color:#334155; margin-top:.5rem; font-variant-numeric:tabular-nums; }
+  .rg-info .w{ color:#b45309; }
+  .rg-pads{ display:grid; grid-template-columns:1fr 1fr; gap:1rem; }
+  .rg-pad{ display:grid; grid-template-columns:repeat(3,1fr); gap:4px; max-width:9.5rem; }
+  .rg-pad button{ aspect-ratio:1.3; border:1px solid #e2e8f0; border-radius:.4rem; background:#fff; color:#475569;
+                  font-size:1rem; line-height:1; cursor:pointer; }
+  .rg-pad button:hover{ border-color:#0d9488; color:#0f766e; }
+  .rg-pad button.on{ background:#0f766e; border-color:#0f766e; color:#fff; }
+  .rg-xy{ display:grid; grid-template-columns:auto 1fr 1fr; gap:.4rem .5rem; align-items:center; font-size:.8rem; color:#475569; }
   /* ---- Stats tab ---- */
   .viz{ --surface-1:#ffffff; --text-primary:#0f172a; --text-secondary:#64748b; --grid:#eef2f6;
         --series-1:#257de0; --series-2:#f47230; --series-3:#00b894; }
@@ -381,6 +399,44 @@
         <div><label class="fld">Show counter only for last (s)</label>
           <input type="number" data-path="timer.countdown_last_seconds" min="0" max="30">
           <div style="font-size:.72rem;color:#94a3b8;margin-top:.25rem">0 = whole countdown</div>
+        </div>
+      </div>
+      <div id="ringEd" class="mt-4 pt-4" style="border-top:1px solid #eef2f6">
+        <div class="toggle"><div class="t-txt">Ring-light countdown
+            <div style="font-size:.72rem;color:#94a3b8">A glowing ring with the number inside moves across the TV on each count and ends at the camera. Replaces the countdown position above.</div></div>
+          <label class="sw"><input type="checkbox" data-path="timer.countdown_ring" onchange="ringDraw()"><i></i></label></div>
+        <div class="rg-wrap">
+          <div>
+            <div id="ringStage" class="rg-stage"><svg id="ringSvg" preserveAspectRatio="none"></svg></div>
+            <div id="ringInfo" class="rg-info"></div>
+            <div class="flex flex-wrap gap-2 mt-2">
+              <button type="button" class="btn btn-ghost btn-xs" onclick="ringPlay()"><svg class="ic"><use href="#i-eye"/></svg> Play here</button>
+              <button type="button" class="btn btn-ghost btn-xs" onclick="ringOnTv()"><svg class="ic"><use href="#i-monitor"/></svg> Show on the TV</button>
+              <button type="button" class="btn btn-ghost btn-xs" onclick="ringSwap()"><svg class="ic"><use href="#i-sync"/></svg> Swap start and end</button>
+            </div>
+            <div style="font-size:.72rem;color:#94a3b8;margin-top:.4rem">Drag <b>Start</b> and <b>End</b> on the picture, or use the controls. "Show on the TV" plays it with these values without taking a photo; press Save to keep them.</div>
+          </div>
+          <div class="rg-side">
+            <div class="rg-pads">
+              <div><label class="fld">Start at</label><div class="rg-pad" data-pad="start"></div></div>
+              <div><label class="fld">End at (the camera)</label><div class="rg-pad" data-pad="end"></div></div>
+            </div>
+            <label class="fld" style="margin-top:.8rem">Ring size <span id="ringSizeVal" style="color:#0f766e;font-weight:700"></span></label>
+            <div class="flex items-center gap-2">
+              <input type="range" id="ringSizeRange" min="10" max="100" step="1" style="flex:1" oninput="$('#ringSize').value=this.value; ringDraw()">
+              <input type="number" id="ringSize" data-path="timer.countdown_ring_size" min="10" max="100" step="1" style="width:5rem" oninput="ringDraw()">
+            </div>
+            <div style="font-size:.72rem;color:#94a3b8;margin-top:.25rem">% of the screen's height</div>
+            <label class="fld" style="margin-top:.8rem">Exact position of the ring's centre (% from the left, % from the top)</label>
+            <div class="rg-xy">
+              <span>Start</span>
+              <input type="number" data-float data-path="timer.countdown_ring_start_x" id="ringSX" min="0" max="100" step="0.5" oninput="ringDraw()" aria-label="Start, % from the left">
+              <input type="number" data-float data-path="timer.countdown_ring_start_y" id="ringSY" min="0" max="100" step="0.5" oninput="ringDraw()" aria-label="Start, % from the top">
+              <span>End</span>
+              <input type="number" data-float data-path="timer.countdown_ring_end_x" id="ringEX" min="0" max="100" step="0.5" oninput="ringDraw()" aria-label="End, % from the left">
+              <input type="number" data-float data-path="timer.countdown_ring_end_y" id="ringEY" min="0" max="100" step="0.5" oninput="ringDraw()" aria-label="End, % from the top">
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -857,6 +913,7 @@ function showTab(name){
   if(name==="trigger") startZonePreview(); else stopZonePreview();
   if(name==="capture") startExposure(); else stopExposure();
   if(name==="stats") startStats(); else stopStats();
+  if(name==="capture") ringInit();
   if(name==="network"){ loadNet(); }
   if(name==="sharing"){ loadSync(); loadPrinters(); refreshGdriveStatus(); loadWhatsapp(); }
   window.scrollTo({top:0,behavior:"instant"});
@@ -888,6 +945,7 @@ function populate(){
   });
   $("#barName").textContent = getPath(SETTINGS,"general.booth_name") || "Photo Booth";
   renderZone();
+  ringDraw();
 }
 function collect(){
   const out = {};
@@ -1287,6 +1345,116 @@ function renderExposure(d){
   }
 }
 
+
+/* ---- ring-light countdown editor ---- */
+/* Positions are the ring's centre in % of the TV's width/height; the size is the
+   diameter in % of its height. The picture is drawn in "height = 100" units so a
+   circle stays a circle whatever shape the TV is. */
+let ringAspect = 16/9, ringScreen = null, ringDrag = null, ringPlayT = null;
+const RING_PADS = [["↖","top left"],["↑","top"],["↗","top right"],["←","left"],["•","centre"],["→","right"],["↙","bottom left"],["↓","bottom"],["↘","bottom right"]];
+const ringNum = (id, d) => { const v = parseFloat($(id).value); return Number.isFinite(v) ? v : d; };
+function ringVals(){ return {
+  on: $('[data-path="timer.countdown_ring"]').checked,
+  sx: clamp(ringNum("#ringSX",86),0,100), sy: clamp(ringNum("#ringSY",50),0,100),
+  ex: clamp(ringNum("#ringEX",14),0,100), ey: clamp(ringNum("#ringEY",50),0,100),
+  size: clamp(ringNum("#ringSize",46),10,100),
+  n: clamp(parseInt($('[data-path="timer.countdown_seconds"]').value,10)||3, 1, 10) }; }
+/* Where a preset sits: the ring fully on screen with a small gap from the edge. */
+function ringPreset(i, size){
+  const my = Math.min(50, size/2 + 3), mx = Math.min(50, my/ringAspect);
+  return {x:[mx,50,100-mx][i%3], y:[my,50,100-my][Math.floor(i/3)]};
+}
+async function ringInit(){
+  $$(".rg-pad").forEach(pad=>{ if(pad.children.length) return;
+    pad.innerHTML = RING_PADS.map(([g,name],i)=>`<button type="button" data-i="${i}" title="${name}" aria-label="${pad.dataset.pad==="start"?"Start at":"End at"} ${name}">${g}</button>`).join("");
+    pad.onclick = e=>{ const b=e.target.closest("button"); if(!b) return;
+      const p=ringPreset(+b.dataset.i, ringVals().size), k=pad.dataset.pad==="start"?"S":"E";
+      $("#ring"+k+"X").value=+p.x.toFixed(1); $("#ring"+k+"Y").value=+p.y.toFixed(1); ringDraw(); }; });
+  const st=$("#ringStage");
+  if(!st.dataset.bound){ st.dataset.bound=1;
+    const at=e=>{ const r=st.getBoundingClientRect(); return {x:clamp((e.clientX-r.left)/r.width*100,0,100), y:clamp((e.clientY-r.top)/r.height*100,0,100)}; };
+    st.addEventListener("pointerdown", e=>{ const p=at(e), v=ringVals();
+      const d=(x,y)=>Math.hypot((p.x-x)*ringAspect, p.y-y), ds=d(v.sx,v.sy), de=d(v.ex,v.ey), reach=Math.max(9, v.size/2);
+      if(Math.min(ds,de)>reach) return;
+      ringDrag = de<=ds ? "E" : "S"; st.classList.add("drag"); st.setPointerCapture(e.pointerId); e.preventDefault(); });
+    st.addEventListener("pointermove", e=>{ if(!ringDrag) return; const p=at(e);
+      $("#ring"+ringDrag+"X").value=Math.round(p.x*2)/2; $("#ring"+ringDrag+"Y").value=Math.round(p.y*2)/2; ringDraw(); });
+    const end=()=>{ ringDrag=null; st.classList.remove("drag"); };
+    st.addEventListener("pointerup", end); st.addEventListener("pointercancel", end);
+  }
+  try{ const j=await (await fetch("/api/kiosk/screen")).json(); ringScreen=j.screen||null; }catch(e){ ringScreen=null; }
+  ringAspect = ringScreen ? ringScreen.w/ringScreen.h : 16/9;
+  ringDraw();
+}
+function ringDirection(v){
+  const dx=(v.ex-v.sx)*ringAspect, dy=v.ey-v.sy, dist=Math.hypot(dx,dy);
+  if(dist<0.5) return {name:"stays in place", deg:null, dist:0};
+  const deg=(Math.round(Math.atan2(-dy,dx)*180/Math.PI)+360)%360;      // 0 = right, 90 = up
+  const names=["right","up and right","up","up and left","left","down and left","down","down and right"];
+  return {name:names[Math.round(deg/45)%8], deg, dist};
+}
+function ringDraw(){
+  const svg=$("#ringSvg"); if(!svg) return;
+  const v=ringVals(), A=100*ringAspect, X=x=>x/100*A, r=v.size/2, sw=v.size*0.1;
+  $("#ringStage").style.aspectRatio=String(ringAspect);
+  $("#ringStage").style.opacity=v.on?"1":".8";
+  svg.setAttribute("viewBox",`0 0 ${A} 100`);
+  $("#ringSizeRange").value=v.size; $("#ringSizeVal").textContent=v.size+"%";
+  const pt=k=>{ const f=v.n<=1?1:k/(v.n-1); return {x:X(v.sx+(v.ex-v.sx)*f), y:v.sy+(v.ey-v.sy)*f}; };
+  const S={x:X(v.sx),y:v.sy}, E={x:X(v.ex),y:v.ey}, len=Math.hypot(E.x-S.x,E.y-S.y);
+  let g=`<defs><marker id="rgArrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L10,5L0,10z" fill="#5eead4"/></marker></defs>`;
+  for(let k=0;k<v.n;k++){ const p=pt(k), last=k===v.n-1, op=v.n===1?1:0.28+0.72*k/(v.n-1);
+    g+=`<circle cx="${p.x}" cy="${p.y}" r="${r-sw/2}" fill="none" stroke="#fff" stroke-width="${sw}" opacity="${last?1:op*0.6}"/>`+
+       `<text x="${p.x}" y="${p.y}" text-anchor="middle" dominant-baseline="central" font-size="${v.size*0.42}" fill="#fff" opacity="${last?1:op*0.7}">${v.n-k}</text>`; }
+  /* the arrow runs between the rings' edges, so it never crosses a number */
+  if(len>2*r+6){ const ux=(E.x-S.x)/len, uy=(E.y-S.y)/len, a=r+2;
+    g+=`<line x1="${S.x+ux*a}" y1="${S.y+uy*a}" x2="${E.x-ux*a}" y2="${E.y-uy*a}" stroke="#5eead4" stroke-width="0.9" stroke-dasharray="2.5 2" marker-end="url(#rgArrow)"/>`; }
+  const handle=(p,label,col)=>{ const below=p.y+r+9<100, ty=below?p.y+r+8:p.y-r-4.5, tx=clamp(p.x,9,A-9);
+    return `<g class="h"><circle cx="${p.x}" cy="${p.y}" r="${r+1.6}" fill="transparent" stroke="${col}" stroke-width="1.1"/>`+
+           `<text x="${tx}" y="${ty}" text-anchor="middle" font-size="5.2" fill="${col}" stroke="#0b0f14" stroke-width="1.6" paint-order="stroke">${label}</text></g>`; };
+  g+=handle(S,"Start","#5eead4")+handle(E,"End","#fdba74");
+  g+=`<g id="ringLive" style="display:none"><circle r="${r-sw/2}" fill="none" stroke="#fff" stroke-width="${sw}"/><circle r="${r+sw*0.6}" fill="none" stroke="#fff" stroke-width="${sw*0.9}" opacity=".22"/><text id="ringLiveNum" text-anchor="middle" dominant-baseline="central" font-size="${v.size*0.42}" fill="#fff"></text></g>`;
+  svg.innerHTML=g;
+  /* which preset, if any, each end is on */
+  $$(".rg-pad").forEach(pad=>{ const k=pad.dataset.pad==="start"?["sx","sy"]:["ex","ey"];
+    [...pad.children].forEach((b,i)=>{ const p=ringPreset(i,v.size); b.classList.toggle("on", Math.abs(p.x-v[k[0]])<0.3 && Math.abs(p.y-v[k[1]])<0.3); }); });
+  /* what it will do, in words */
+  const d=ringDirection(v), hx=r/ringAspect;
+  const off=(x,y)=> x-hx<-0.5||x+hx>100.5||y-r<-0.5||y+r>100.5;
+  let t = d.deg===null ? `The ring <b>stays in place</b> and only the number changes.`
+    : `Moves <b>${d.name}</b> (${d.deg}°), ${v.n>1?`in ${v.n-1} step${v.n===2?"":"s"} of ${Math.abs(v.ex-v.sx)*ringAspect>=Math.abs(v.ey-v.sy) ? (d.dist/(v.n-1)/ringAspect).toFixed(0)+"% of the screen's width" : (d.dist/(v.n-1)).toFixed(0)+"% of the screen's height"}`:"shown at the end point only, because the countdown is 1 second"}.`;
+  const offs=[off(v.sx,v.sy)&&"start", off(v.ex,v.ey)&&"end"].filter(Boolean);
+  if(offs.length) t+=` <span class="w">Part of the ring is off the screen at the ${offs.join(" and the ")}.</span>`;
+  t+=` <span style="color:#94a3b8">${ringScreen?`TV is ${ringScreen.w}×${ringScreen.h}.`:"The TV has not reported its size yet, so this assumes a 16:9 screen."}</span>`;
+  $("#ringInfo").innerHTML=t;
+}
+function ringSwap(){ const a=["X","Y"]; a.forEach(k=>{ const s=$("#ringS"+k), e=$("#ringE"+k), t=s.value; s.value=e.value; e.value=t; }); ringDraw(); }
+function ringPlay(){
+  clearTimeout(ringPlayT); ringDraw();
+  const v=ringVals(), A=100*ringAspect, live=$("#ringLive"), num=$("#ringLiveNum");
+  const others=[...$("#ringSvg").children].filter(n=>n!==live && n.tagName!=="defs");
+  others.forEach(n=>n.style.opacity=".18"); live.style.display="";
+  let k=0;
+  const step=()=>{
+    if(!document.body.contains(live)) return;                    // redrawn meanwhile
+    if(k>=v.n){ ringPlayT=setTimeout(ringDraw, 900); return; }
+    const f=v.n<=1?1:k/(v.n-1);
+    if(k===0) live.style.transition="none";
+    live.style.transform=`translate(${(v.sx+(v.ex-v.sx)*f)/100*A}px, ${v.sy+(v.ey-v.sy)*f}px)`;
+    if(k===0){ void live.getBoundingClientRect(); live.style.transition=""; }
+    num.textContent=v.n-k; k++; ringPlayT=setTimeout(step, 1000);
+  };
+  step();
+}
+async function ringOnTv(){
+  const v=ringVals();
+  try{
+    const r=await fetch("/api/kiosk/ring-preview",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({start_x:v.sx,start_y:v.sy,end_x:v.ex,end_y:v.ey,size:v.size,seconds:v.n})});
+    const j=await r.json();
+    toast(j.ok ? "Playing on the TV" : (j.error || "Could not show it on the TV"));
+  }catch(e){ toast("Could not reach the booth"); }
+}
 /* ---- Stats tab ---- */
 let statsTimer=null, statsData=null;
 function startStats(){ loadStats(); clearInterval(statsTimer); statsTimer=setInterval(loadStats, 20000); }

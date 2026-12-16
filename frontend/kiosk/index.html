@@ -45,6 +45,26 @@
   #countdown.blackout .big {
     font-size:min(58vh, 44vw); line-height:1; width:auto; height:auto;
     background:none; text-shadow:none; }
+  /* Ring-light countdown: a glowing ring that steps across the screen, one step per
+     count, from a start point to an end point next to the camera. Everything scales
+     from one diameter (--d, a % of the screen's height) so it stays a circle;
+     `left`/`top` are set per count from script and eased by the transition. */
+  #ring { --d:min(calc(var(--ring-size,46) * 1vh), 92vw);
+    position:absolute; top:50%; left:50%; width:var(--d); height:var(--d);
+    box-sizing:border-box; border-radius:50%; border:calc(var(--d) * .1) solid #fff;
+    transform:translate(-50%,-50%); display:none; align-items:center; justify-content:center;
+    box-shadow:0 0 calc(var(--d) * .13) calc(var(--d) * .026) #fffffff0,
+               0 0 calc(var(--d) * .35) calc(var(--d) * .087) #ffffff66,
+               inset 0 0 calc(var(--d) * .11) calc(var(--d) * .022) #ffffffb0;
+    transition:left .6s cubic-bezier(.2,.75,.2,1), top .6s cubic-bezier(.2,.75,.2,1), opacity .25s; }
+  #countdown.ring #ring { display:flex; }
+  #countdown.ring > .big { display:none; }
+  #ring.jump { transition:none; }
+  #ringNum { font-size:calc(var(--d) * .48); font-weight:800; line-height:1; text-shadow:0 0 3vh #000c; }
+  #ring.tick { animation:ringtick .5s ease-out; }
+  @keyframes ringtick { 0%{ transform:translate(-50%,-50%) scale(1.14); filter:brightness(1.5); }
+                        100%{ transform:translate(-50%,-50%) scale(1); filter:none; } }
+  @media (prefers-reduced-motion: reduce){ #ring{ transition:opacity .25s; } #ring.tick{ animation:none; } }
   .title { font-size:5vw; font-weight:800; text-shadow:0 3px 20px #000c; }
   .sub { font-size:2.4vw; opacity:.9; text-shadow:0 2px 10px #000c; }
   .scrim { background:radial-gradient(ellipse at center,#0006,#000a); }
@@ -127,7 +147,8 @@
     <div class="title" id="welcome2">Show your hand ✋ to start!</div>
   </div>
 
-  <div class="layer hidden" id="countdown"><div class="big" id="count">3</div></div>
+  <div class="layer hidden" id="countdown"><div class="big" id="count">3</div>
+    <div id="ring"><div id="ringNum"></div></div></div>
 
   <div class="layer scrim hidden" id="capturing"><div class="title">Smile — hold it! <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg></div>
     <div class="sub" id="shotinfo">Capturing…</div></div>
@@ -229,6 +250,11 @@ function scheduleAttract(){
 }
 
 let countdownPos = "left", countdownLast = 0, countdownBlackBg = false;  // admin-controlled
+// Ring-light countdown (timer.countdown_ring*): centre on the first and last count
+// in % of the screen, and the diameter in % of its height.
+let ringCfg = {on:false, start_x:86, start_y:50, end_x:14, end_y:50, size:46};
+let ringTotal = 0;               // length of the countdown now running (its first value)
+let ringPreview = null, ringPreviewTimer = null;   // admin "show on the TV" run
 let showGuestQR = true;   // guest QR corner + "phone connected" banner on the kiosk
 
 async function loadInfo(){
@@ -246,6 +272,11 @@ async function loadInfo(){
     countdownPos = s.timer.countdown_position || "left";
     countdownLast = +s.timer.countdown_last_seconds || 0;
     countdownBlackBg = !!s.timer.countdown_black_background;
+    const tm = s.timer, n = (v, d) => Number.isFinite(+v) && v !== null && v !== "" ? +v : d;
+    ringCfg = {on: tm.countdown_ring === true,
+      start_x: n(tm.countdown_ring_start_x, 86), start_y: n(tm.countdown_ring_start_y, 50),
+      end_x: n(tm.countdown_ring_end_x, 14), end_y: n(tm.countdown_ring_end_y, 50),
+      size: n(tm.countdown_ring_size, 46)};
     showGuestQR = s.general.show_guest_qr !== false;
     if (!showGuestQR){
       L("joincorner").classList.add("hidden");
@@ -273,7 +304,61 @@ async function loadInfo(){
 
 // Countdown placement + timing are admin-controlled (timer.countdown_position,
 // timer.countdown_last_seconds) — see the note in the CSS for why edge beats centre.
+// Where the ring's centre sits for a count: the start point on the first count,
+// the end point on "1", evenly spaced between. A one-second countdown just shows
+// it at the end point.
+function ringPoint(value, total, cfg){
+  const steps = Math.max(1, total - 1);
+  const done = total <= 1 ? 1 : Math.min(1, Math.max(0, (total - value) / steps));
+  return {x: cfg.start_x + (cfg.end_x - cfg.start_x) * done,
+          y: cfg.start_y + (cfg.end_y - cfg.start_y) * done};
+}
+function renderRing(value){
+  const el = L("countdown"), ring = L("ring"), v = +value, cfg = ringPreview || ringCfg;
+  const first = curState !== "countdown" || v > ringTotal;
+  if (first) ringTotal = v;
+  el.classList.remove("edge", "right", "blackout", "blank");
+  el.classList.add("ring");
+  el.classList.toggle("blackbg", countdownBlackBg);
+  L("ipbadge").style.visibility = countdownBlackBg ? "hidden" : "";
+  // "only the last N seconds" — but an admin preview always shows the whole path.
+  const waiting = !ringPreview && countdownLast > 0 && v > countdownLast;
+  ring.style.opacity = waiting ? "0" : "1";
+  ring.style.setProperty("--ring-size", cfg.size);
+  // Place the first step without sliding in from wherever the last session ended.
+  ring.classList.toggle("jump", first);
+  const pt = ringPoint(v, ringTotal, cfg);
+  ring.style.left = pt.x + "%"; ring.style.top = pt.y + "%";
+  if (first) void ring.offsetWidth;                              // apply the jump now
+  ring.classList.remove("jump", "tick");
+  void ring.offsetWidth;                                         // restart the pulse
+  ring.classList.add("tick");
+  L("ringNum").textContent = value;
+  show("countdown");
+}
+// Admin console "Show on the TV": run the ring through a countdown with the values
+// being edited. No photo is taken; any real booth event takes the screen back.
+function cancelRingPreview(){ clearTimeout(ringPreviewTimer); ringPreviewTimer = null; ringPreview = null; }
+function playRingPreview(cfg, seconds){
+  if (!ringPreviewTimer && curState !== "idle" && curState !== "attract") return;
+  cancelRingPreview(); clearTimeout(attractTimer);
+  ringPreview = cfg; ringTotal = 0;
+  let v = Math.max(1, Math.min(10, seconds | 0));
+  if (curState === "countdown") curState = "idle";               // a re-run starts at the start
+  const step = () => {
+    if (v >= 1){ renderRing(v--); ringPreviewTimer = setTimeout(step, 1000); }
+    else ringPreviewTimer = setTimeout(() => { cancelRingPreview(); show("idle"); scheduleAttract(); }, 1500);
+  };
+  step();
+}
+function reportScreen(){
+  fetch("/api/kiosk/screen", {method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({w: innerWidth, h: innerHeight})}).catch(()=>{});
+}
+addEventListener("resize", reportScreen);
 function renderCountdown(value){
+  if (ringCfg.on) return renderRing(value);
+  L("countdown").classList.remove("ring");
   const pos = countdownPos, last = countdownLast;
   const el = L("countdown");
   const dark = countdownBlackBg || pos === "blackout";
@@ -355,6 +440,14 @@ function reportDisplayed(captureId){
 }
 
 function onEvent(ev){
+  if (ev.type === "ring_preview"){
+    const r = ev.ring || {};
+    if (["start_x","start_y","end_x","end_y","size"].every(k => Number.isFinite(r[k]))) playRingPreview(r, ev.seconds);
+    return;
+  }
+  // Anything the booth itself does (a real countdown, a photo) ends a preview.
+  if (ringPreviewTimer && ["countdown","capturing","shot","processing","review","error"].includes(ev.type)) cancelRingPreview();
+  if (ringPreviewTimer && ev.type === "idle") return;             // let the preview finish
   switch(ev.type){
     case "idle": show("idle"); scheduleAttract(); break;
     case "countdown": clearTimeout(attractTimer); renderCountdown(ev.value); break;
@@ -501,7 +594,7 @@ function kickPreview(){
 L("preview").onerror = () => setTimeout(kickPreview, 1500);
 L("preview").onload  = () => setTimeout(kickPreview, 1500);
 
-loadInfo(); loadWifi(); connectWS(); scheduleAttract();
+loadInfo(); loadWifi(); connectWS(); scheduleAttract(); reportScreen();
 pollGuests(); setInterval(pollGuests, 3000);   // confirm hotspot joins on screen
 setInterval(loadInfo, 30000);
 setInterval(loadWifi, 30000);

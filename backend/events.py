@@ -38,7 +38,7 @@ class EventBus:
         """Thread-safe publish. Remembers the latest 'state' event for new clients."""
         # gesture/settings = telemetry & notifications, not UI states — a client
         # reconnecting mid-review must get "review" back, not a hand skeleton.
-        if event.get("type") not in ("ping", "gesture", "settings", "indexed"):
+        if event.get("type") not in ("ping", "gesture", "settings", "indexed", "ring_preview"):
             self.last_state = event
         if self._loop is None:
             return
