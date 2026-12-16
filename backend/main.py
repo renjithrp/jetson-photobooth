@@ -32,7 +32,7 @@ from fastapi.responses import (FileResponse, HTMLResponse, RedirectResponse,
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
-from . import (autotune, exposure, auth, config, consent, face_index, faces, gestures, liveview, perf, printing,
+from . import (analytics, autotune, exposure, auth, config, consent, face_index, faces, gestures, liveview, perf, printing,
                share, uploaders, wifi)
 from .sync import worker as sync_worker
 from .auth import require_auth
@@ -385,6 +385,7 @@ async def share_page(session: str) -> HTMLResponse:
     safe = sess.name
     if not sess.is_dir():
         raise HTTPException(404, "session not found")
+    analytics.record("qr_view")
     imgs = sorted(p.name for p in sess.iterdir()
                   if p.suffix.lower() in (".jpg", ".jpeg", ".png") and p.name != "qr.png")
     items = "".join(
@@ -692,6 +693,31 @@ async def preview_stream(request: Request) -> StreamingResponse:
                              media_type=media)
 
 
+# ---- statistics (admin Stats tab) ----------------------------------------
+@app.get("/api/stats")
+async def booth_stats(day: str = Query("", max_length=10),
+                      _: None = Depends(require_auth)) -> dict:
+    """Photos, speed and guest activity for one day (YYYY-MM-DD) or "all", plus the
+    booth's health right now. Computed on request — nothing runs in the background."""
+    loop = asyncio.get_running_loop()
+    out = await loop.run_in_executor(None, lambda: analytics.stats(day))
+    live = await loop.run_in_executor(None, analytics.health)
+    s = config.load()
+    live["busy"] = service.busy
+    live["camera_connected"] = (hub.health().get("connected")
+                                if s.preview.source == "sony_http" else None)
+    try:
+        live["sync_pending"] = sync_worker.status().get("pending", 0)
+    except Exception:
+        pass
+    try:
+        live.update(face_index.index.stats())          # people, faces
+    except Exception:
+        pass
+    out["health"] = live
+    return out
+
+
 # ---- capture latency log -------------------------------------------------
 @app.post("/api/perf/displayed")
 async def perf_displayed(body: dict) -> dict:
@@ -758,6 +784,7 @@ async def faces_find(selfie: UploadFile = File(...)) -> dict:
     finally:
         tmp.unlink(missing_ok=True)
     if not embs:
+        analytics.record("find", ok=False)
         return {"matched": False, "error": "no face detected — try again"}
     res = face_index.index.match(embs[0], s.faces.match_threshold)
     # Drop any matched photos whose files no longer exist (deleted sessions leave
@@ -765,6 +792,7 @@ async def faces_find(selfie: UploadFile = File(...)) -> dict:
     if res.get("photos"):
         res["photos"] = [u for u in res["photos"] if share.resolve_capture(u) is not None]
         res["matched"] = bool(res["photos"])
+    analytics.record("find", photos=len(res.get("photos") or []), ok=bool(res.get("matched")))
     return res
 
 
@@ -808,6 +836,7 @@ async def download_announce(body: dict) -> dict:
         return {"ok": False, "error": "no photos"}
     _pending_dl.clear()
     _pending_dl.update({"photos": urls, "ts": time.time()})
+    analytics.record("ipad_code", photos=len(urls))
     return {"ok": True, "count": len(urls)}
 
 
@@ -870,6 +899,7 @@ async def download_zip(p: list[str] = Query([])) -> FileResponse:
         raise HTTPException(404, "no valid photos selected")
     loop = asyncio.get_running_loop()
     zpath = await loop.run_in_executor(None, lambda: share.build_zip(files))
+    analytics.record("download", photos=len(files))
     name = "photos_" + datetime.datetime.now().strftime("%Y%m%d_%H%M") + ".zip"
     return FileResponse(zpath, media_type="application/zip", filename=name,
                         background=BackgroundTask(zpath.unlink, missing_ok=True))
@@ -897,8 +927,11 @@ async def share_whatsapp(body: dict) -> dict:
     delivery (collect-only; the admin sends when back online). Deduped."""
     if not config.load().share.whatsapp_optin:
         return {"ok": False, "error": "WhatsApp opt-in is disabled"}
-    return consent.store.whatsapp_optin(str(body.get("phone", "")),
-                                        list(body.get("photos") or []))
+    res = consent.store.whatsapp_optin(str(body.get("phone", "")),
+                                       list(body.get("photos") or []))
+    if res.get("ok"):
+        analytics.record("whatsapp", photos=len(body.get("photos") or []))
+    return res
 
 
 @app.post("/api/share/drive")
@@ -913,6 +946,8 @@ async def share_drive(body: dict) -> dict:
         files = share.resolve_photos(r["new"])
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, lambda: sync_worker.enqueue_drive(files, s))
+    if r.get("ok"):
+        analytics.record("drive", photos=len(body.get("photos") or []))
     return {"ok": r["ok"], "added": r.get("added", 0), "error": r.get("error")}
 
 
@@ -1010,6 +1045,7 @@ async def share_email(body: dict, request: Request) -> dict:
             for k in [k for k, t in _email_last.items() if now - t > 15]:
                 _email_last.pop(k, None)
         _email_last[ip] = now
+        analytics.record("email", photos=len(files))
     return res
 
 
@@ -1021,7 +1057,10 @@ async def share_links(body: dict) -> dict:
         return {"ok": False, "error": "no photos selected"}
     s = config.load()
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(None, lambda: share.public_links(files, s))
+    res = await loop.run_in_executor(None, lambda: share.public_links(files, s))
+    if res.get("ok"):
+        analytics.record("links", photos=len(files))
+    return res
 
 
 @app.post("/api/test/email")

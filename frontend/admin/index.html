@@ -53,6 +53,33 @@
     padding:.55rem .9rem; border-radius:.6rem; font-weight:600; font-size:.85rem;
     color:#fff; background:var(--teal); cursor:pointer; border:none; transition:.15s; }
   .btn:hover{ background:#0b5e57; }
+  /* ---- Stats tab ---- */
+  .viz{ --surface-1:#ffffff; --text-primary:#0f172a; --text-secondary:#64748b; --grid:#eef2f6;
+        --series-1:#257de0; --series-2:#f47230; --series-3:#00b894; }
+  .viz svg{ display:block; width:100%; overflow:visible; }
+  .viz svg text{ font-size:11px; fill:var(--text-secondary); font-variant-numeric:tabular-nums; }
+  .st-tiles{ display:grid; grid-template-columns:repeat(2,1fr); gap:.6rem; margin-bottom:1rem; }
+  @media(min-width:720px){ .st-tiles{ grid-template-columns:repeat(4,1fr); } }
+  .st-tile{ border:1px solid #eef2f6; border-radius:.75rem; padding:.6rem .75rem; }
+  .st-tile .k{ font-size:.72rem; color:#64748b; }
+  .st-tile .v{ font-size:1.25rem; font-weight:700; color:#0f172a; font-variant-numeric:tabular-nums; line-height:1.3; }
+  .st-tile .n{ font-size:.72rem; color:#64748b; }
+  .st-h3{ font-size:.8rem; font-weight:600; color:#334155; margin:.9rem 0 .4rem; }
+  .st-legend{ display:flex; flex-wrap:wrap; gap:.3rem 1rem; font-size:.78rem; color:#0f172a; margin-top:.45rem; }
+  .st-legend i{ display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:.35rem; vertical-align:-1px; }
+  .st-table{ width:100%; font-size:.8rem; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  .st-table th{ text-align:left; font-weight:600; color:#64748b; padding:.3rem .5rem .3rem 0; border-bottom:1px solid #eef2f6; }
+  .st-table td{ padding:.3rem .5rem .3rem 0; border-bottom:1px solid #f1f5f9; color:#0f172a; }
+  .st-table td.num, .st-table th.num{ text-align:right; white-space:nowrap; }
+  details.st-more{ margin-top:.5rem; } details.st-more summary{ font-size:.76rem; color:#64748b; cursor:pointer; }
+  .st-empty{ font-size:.85rem; color:#64748b; padding:.5rem 0; }
+  .st-hbar{ display:grid; grid-template-columns:minmax(0,16rem) minmax(4rem,1fr) auto; gap:.25rem .7rem; align-items:center; font-size:.8rem; }
+  .st-hbar .track{ height:14px; } .st-hbar .fill{ height:14px; background:var(--series-1); border-radius:0 4px 4px 0; min-width:2px; }
+  .st-hbar .val{ font-variant-numeric:tabular-nums; color:#0f172a; text-align:right; }
+  .st-dot{ display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:.35rem; }
+  #stTip{ position:fixed; z-index:60; pointer-events:none; background:#0f172a; color:#fff; font-size:.75rem;
+          padding:.35rem .55rem; border-radius:.45rem; line-height:1.35; display:none; max-width:16rem;
+          font-variant-numeric:tabular-nums; box-shadow:0 4px 14px #0003; }
   .btn-ghost{ background:#fff; color:#334155; border:1px solid #e2e8f0; }
   .btn-ghost:hover{ background:#f1f5f9; }
   .btn-red{ background:#ef4444; } .btn-red:hover{ background:#dc2626; }
@@ -121,6 +148,7 @@
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
   <symbol id="i-cam" viewBox="0 0 24 24"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></symbol>
   <symbol id="i-save" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M8 17v-5"/><path d="M13 17V8"/><path d="M18 17v-9"/></symbol>
   <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M12 20a8 8 0 1 0-8-8"/><path d="m12 12 4-4"/><path d="M4 12h.01"/><path d="M6 7h.01"/></symbol>
   <symbol id="i-zap" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></symbol>
   <symbol id="i-timer" viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2"/><path d="M9 2h6"/></symbol>
@@ -772,6 +800,33 @@
     </div>
   </section>
 
+  <section data-panel="stats" style="display:none" class="viz">
+    <div class="flex flex-wrap items-center gap-3 mb-3">
+      <label class="fld !mb-0" for="stDay">Showing</label>
+      <select id="stDay" style="width:auto;min-width:11rem" onchange="loadStats()"></select>
+      <span id="stUpdated" class="text-xs text-slate-400"></span>
+    </div>
+    <div id="stError" class="card" style="display:none"></div>
+    <div class="card"><h2><svg class="ic"><use href="#i-cam"/></svg> Photos</h2>
+      <p class="sub">Photos still in the gallery, by when they were taken. Failed captures are counted from the capture log.</p>
+      <div id="stPhotoTiles" class="st-tiles"></div>
+      <div id="stPhotoChart"></div>
+    </div>
+    <div class="card"><h2><svg class="ic"><use href="#i-timer"/></svg> Speed</h2>
+      <p class="sub">How long guests wait after the shutter fires. Measured by the booth for every photo since the capture log was added.</p>
+      <div id="stSpeed"></div>
+    </div>
+    <div class="card"><h2><svg class="ic"><use href="#i-users"/></svg> Guest activity</h2>
+      <p class="sub">What guests did with their photos. Only counts are kept: no names, numbers, addresses or devices.</p>
+      <div id="stGuests"></div>
+    </div>
+    <div class="card"><h2><svg class="ic"><use href="#i-cpu"/></svg> Booth health now</h2>
+      <p class="sub">Read when this page asks, every 20 seconds while this tab is open.</p>
+      <div id="stHealth" class="st-tiles !mb-0"></div>
+    </div>
+    <div id="stTip"></div>
+  </section>
+
 </main>
 
 <script>
@@ -789,7 +844,7 @@ const dot = c => `<span class="dot ${c||""}"></span>`;
 const TABS = [
   ["status","gauge","Status"],["trigger","zap","Trigger"],["capture","cam","Capture"],
   ["sharing","link","Sharing"],["effects","spark","Effects"],["network","wifi","Network"],
-  ["general","tag","General"],["gallery","img","Gallery"],
+  ["general","tag","General"],["gallery","img","Gallery"],["stats","chart","Stats"],
 ];
 function buildTabs(){
   buildExpScale();
@@ -801,6 +856,7 @@ function showTab(name){
   try{ localStorage.setItem("booth_tab", name); }catch(e){}
   if(name==="trigger") startZonePreview(); else stopZonePreview();
   if(name==="capture") startExposure(); else stopExposure();
+  if(name==="stats") startStats(); else stopStats();
   if(name==="network"){ loadNet(); }
   if(name==="sharing"){ loadSync(); loadPrinters(); refreshGdriveStatus(); loadWhatsapp(); }
   window.scrollTo({top:0,behavior:"instant"});
@@ -1229,6 +1285,151 @@ function renderExposure(d){
         (Math.abs(m.ev)<0.5 ? "about right." : m.ev<0 ? "the picture is on the dark side." : "the picture is on the bright side.")
       : "The camera sets the exposure itself in this mode; this is the compensation applied.";
   }
+}
+
+/* ---- Stats tab ---- */
+let statsTimer=null, statsData=null;
+function startStats(){ loadStats(); clearInterval(statsTimer); statsTimer=setInterval(loadStats, 20000); }
+function stopStats(){ clearInterval(statsTimer); statsTimer=null; }
+window.addEventListener("resize", ()=>{ if(statsTimer && statsData) renderStats2(statsData); });
+async function loadStats(){
+  const sel=$("#stDay"), want=sel.value||"";
+  let d;
+  try{ const r=await fetch("/api/stats?day="+encodeURIComponent(want)); if(!r.ok) throw new Error(r.status); d=await r.json(); }
+  catch(e){ const b=$("#stError"); b.style.display=""; b.textContent="Could not load the statistics ("+e.message+")."; return; }
+  $("#stError").style.display="none";
+  statsData=d; renderStats2(d);
+}
+const stSecs=ms=>ms==null?"–":(ms/1000).toFixed(ms<9950?2:1)+" s";
+const stDur=s=>s==null?"–":s<90?Math.round(s)+" s":Math.round(s/60)+" min";
+const stTile=(k,v,n)=>`<div class="st-tile"><div class="k">${esc(k)}</div><div class="v">${v}</div>${n?`<div class="n">${n}</div>`:""}</div>`;
+function stTip(ev, html){ const t=$("#stTip"); if(!html){ t.style.display="none"; return; }
+  t.innerHTML=html; t.style.display="block";
+  const w=t.offsetWidth, x=Math.min(window.innerWidth-w-8, ev.clientX+14);
+  t.style.left=Math.max(8,x)+"px"; t.style.top=Math.max(8, ev.clientY-t.offsetHeight-12)+"px"; }
+function stNice(max){ if(max<=0) return 1; const p=Math.pow(10,Math.floor(Math.log10(max))); const f=max/p;
+  return (f<=1?1:f<=2?2:f<=5?5:10)*p; }
+function stBucketLabel(b, by){ return by==="hour" ? (+b)+":00" : b.slice(5); }
+
+/* column chart: one series, bars capped at 24px, rounded at the data end */
+function stColumns(el, rows, by, unit){
+  if(!rows.length){ el.innerHTML=`<div class="st-empty">Nothing recorded for this period.</div>`; return; }
+  const W=Math.max(320, el.clientWidth||640), H=190, m={l:34,r:8,t:10,b:24};
+  const max=stNice(Math.max(1,...rows.map(r=>r.v))), iw=W-m.l-m.r, ih=H-m.t-m.b, band=iw/rows.length;
+  const bw=Math.max(2, Math.min(24, band-2)), y=v=>m.t+ih-(v/max)*ih;
+  let g="";
+  [0,.5,1].forEach(f=>{ const yy=y(max*f); g+=`<line x1="${m.l}" x2="${W-m.r}" y1="${yy}" y2="${yy}" stroke="var(--grid)"/>`+
+    `<text x="${m.l-6}" y="${yy+4}" text-anchor="end">${Math.round(max*f)}</text>`; });
+  const every=Math.ceil(rows.length/Math.max(1,Math.floor(iw/46)));
+  rows.forEach((r,i)=>{ const cx=m.l+band*i+band/2, h=(r.v/max)*ih, x=cx-bw/2, top=y(r.v), rad=Math.min(4,bw/2,h);
+    if(r.v>0) g+=`<path d="M${x},${m.t+ih}V${top+rad}q0,${-rad} ${rad},${-rad}H${x+bw-rad}q${rad},0 ${rad},${rad}V${m.t+ih}Z" fill="var(--series-1)"/>`;
+    if(i%every===0) g+=`<text x="${cx}" y="${H-7}" text-anchor="middle">${esc(stBucketLabel(r.b,by))}</text>`;
+    g+=`<rect x="${m.l+band*i}" y="${m.t}" width="${band}" height="${ih}" fill="transparent" data-tip="${esc(r.tip)}"/>`; });
+  el.innerHTML=`<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="${esc(unit)} per ${by}">${g}</svg>`+
+    `<details class="st-more"><summary>Show as a table</summary><table class="st-table"><tr><th>${by==="hour"?"Hour":"Day"}</th><th class="num">${esc(unit)}</th></tr>`+
+    rows.map(r=>`<tr><td>${esc(stBucketLabel(r.b,by))}</td><td class="num">${r.v}</td></tr>`).join("")+`</table></details>`;
+  el.querySelectorAll("[data-tip]").forEach(n=>{ n.onmousemove=e=>stTip(e,n.dataset.tip); n.onmouseleave=e=>stTip(e,""); });
+}
+
+/* line chart: seconds per capture, with the 2 s target as a dashed reference line */
+function stLine(el, series, targetMs){
+  if(series.length<2){ el.innerHTML=`<div class="st-empty">Needs at least two logged photos.</div>`; return; }
+  const W=Math.max(320, el.clientWidth||640), H=200, m={l:34,r:74,t:12,b:24};
+  const max=stNice(Math.max(targetMs*1.15, ...series.map(p=>p.ms))/1000), iw=W-m.l-m.r, ih=H-m.t-m.b;
+  const x=i=>m.l+(series.length===1?iw/2:iw*i/(series.length-1)), y=ms=>m.t+ih-(ms/1000/max)*ih;
+  let g="";
+  [0,.5,1].forEach(f=>{ const yy=y(max*f*1000); g+=`<line x1="${m.l}" x2="${W-m.r}" y1="${yy}" y2="${yy}" stroke="var(--grid)"/>`+
+    `<text x="${m.l-6}" y="${yy+4}" text-anchor="end">${+(max*f).toFixed(1)} s</text>`; });
+  g+=`<line x1="${m.l}" x2="${W-m.r}" y1="${y(targetMs)}" y2="${y(targetMs)}" stroke="var(--text-secondary)" stroke-width="1.5" stroke-dasharray="6 4"/>`+
+     `<text x="${W-m.r+6}" y="${y(targetMs)+4}">Target ${(targetMs/1000).toFixed(1)} s</text>`;
+  g+=`<path d="${series.map((p,i)=>(i?"L":"M")+x(i).toFixed(1)+","+y(p.ms).toFixed(1)).join("")}" fill="none" stroke="var(--series-1)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+  if(series.length<=40) series.forEach((p,i)=>{ g+=`<circle cx="${x(i)}" cy="${y(p.ms)}" r="4" fill="var(--series-1)" stroke="var(--surface-1)" stroke-width="2"/>`; });
+  g+=`<text x="${m.l}" y="${H-7}">${esc(series[0].t)}</text><text x="${W-m.r}" y="${H-7}" text-anchor="end">${esc(series[series.length-1].t)}</text>`;
+  g+=`<line id="stCross" y1="${m.t}" y2="${m.t+ih}" stroke="var(--text-secondary)" stroke-width="1" style="display:none"/>`+
+     `<circle id="stCrossDot" r="5" fill="var(--series-1)" stroke="var(--surface-1)" stroke-width="2" style="display:none"/>`+
+     `<rect x="${m.l}" y="${m.t}" width="${iw}" height="${ih}" fill="transparent" id="stLineHit"/>`;
+  el.innerHTML=`<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="Seconds from shutter to screen, per photo">${g}</svg>`;
+  const hit=el.querySelector("#stLineHit"), cross=el.querySelector("#stCross"), dot=el.querySelector("#stCrossDot");
+  hit.onmousemove=e=>{ const r=hit.getBoundingClientRect(); const i=clamp(Math.round((e.clientX-r.left)/r.width*(series.length-1)),0,series.length-1), p=series[i];
+    cross.setAttribute("x1",x(i)); cross.setAttribute("x2",x(i)); cross.style.display="";
+    dot.setAttribute("cx",x(i)); dot.setAttribute("cy",y(p.ms)); dot.style.display="";
+    stTip(e, `<b>${stSecs(p.ms)}</b> to ${p.on_tv?"the TV":"the screens being told"}<br>${esc(p.t)} · camera ${stSecs(p.camera)}`); };
+  hit.onmouseleave=e=>{ cross.style.display="none"; dot.style.display="none"; stTip(e,""); };
+}
+
+function renderStats2(d){
+  const sel=$("#stDay"), opts=[["all","All time"]].concat(d.days.map(x=>[x, new Date(x+"T12:00:00").toLocaleDateString(undefined,{weekday:"short",day:"numeric",month:"short",year:"numeric"})]));
+  const sig=JSON.stringify(opts)+d.day;
+  if(sel.dataset.sig!==sig){ sel.dataset.sig=sig; sel.innerHTML=opts.map(([v,l])=>`<option value="${v}"${v===d.day?" selected":""}>${esc(l)}</option>`).join(""); }
+  $("#stUpdated").textContent="Updated "+new Date().toLocaleTimeString();
+  const P=d.photos, S=d.speed, G=d.guests, Hh=d.health||{};
+
+  /* photos */
+  const busy=P.busiest ? `${stBucketLabel(P.busiest.bucket,P.by)}` : "–";
+  $("#stPhotoTiles").innerHTML =
+    stTile("Photos", P.photos, P.sessions!==P.photos ? P.sessions+" sessions" : (P.first? esc(P.first.slice(11))+" – "+esc(P.last.slice(11)) : "")) +
+    stTile("Failed captures", P.failed, P.failed? "see the Speed log" : "none logged") +
+    stTile(P.by==="hour"?"Busiest hour":"Busiest day", busy, P.busiest? P.busiest.photos+" photos" : "") +
+    stTile("Typical gap between photos", stDur(P.median_gap_s), "breaks over 30 min ignored");
+  stColumns($("#stPhotoChart"), P.timeline.map(b=>({b:b.bucket, v:b.photos,
+    tip:`<b>${b.photos} photo${b.photos===1?"":"s"}</b><br>${stBucketLabel(b.bucket,P.by)}${b.failed?` · ${b.failed} failed`:""}`})), P.by, "Photos");
+
+  /* speed */
+  const sp=$("#stSpeed");
+  if(!S.captures){ sp.innerHTML=`<div class="st-empty">No photos in this period were taken with the capture log running.</div>`; }
+  else{
+    const st={}; S.stages.forEach(x=>st[x.key]=x);
+    const head = st.tv.ms || st.screens.ms, headName = st.tv.ms ? "Shutter to photo on the TV" : "Shutter to screens notified";
+    const total=S.breakdown.reduce((a,b)=>a+b.ms,0)||1, cols=["var(--series-1)","var(--series-2)","var(--series-3)"];
+    sp.innerHTML =
+      `<div class="st-tiles">`+
+        stTile(headName+" (typical)", stSecs(head.p50), "target "+stSecs(S.target_ms)) +
+        stTile("Slowest 1 in 20", stSecs(head.p95), "worst "+stSecs(head.max)) +
+        stTile("Camera alone (typical)", stSecs(st.camera.ms&&st.camera.ms.p50), "shutter to photo on the booth") +
+        stTile("Photos measured", S.captures, (S.resolution?esc(S.resolution):"")+(S.file_mb?" · "+S.file_mb+" MB":"")) +
+      `</div>`+
+      `<div class="st-h3">Where a typical photo's time goes</div>`+
+      `<div style="display:flex;gap:2px;height:22px">`+S.breakdown.map((b,i)=>
+        `<div data-tip="<b>${esc(b.label)}</b><br>${stSecs(b.ms)} · ${Math.round(b.ms/total*100)}%" style="flex:${Math.max(b.ms,total*0.004)};background:${cols[i]};border-radius:${i===0?"4px 0 0 4px":i===S.breakdown.length-1?"0 4px 4px 0":"0"}"></div>`).join("")+`</div>`+
+      `<div class="st-legend">`+S.breakdown.map((b,i)=>`<span><i style="background:${cols[i]}"></i>${esc(b.label)} <b>${stSecs(b.ms)}</b> (${Math.round(b.ms/total*100)}%)</span>`).join("")+`</div>`+
+      `<div class="st-h3">Shutter to screen, photo by photo</div><div id="stLineChart"></div>`+
+      `<details class="st-more" open><summary>All measurements</summary><table class="st-table"><tr><th>Step</th><th class="num">Typical</th><th class="num">Slowest 1 in 20</th><th class="num">Worst</th><th class="num">Photos</th></tr>`+
+      S.stages.map(x=>x.ms?`<tr><td>${esc(x.label)}</td><td class="num">${stSecs(x.ms.p50)}</td><td class="num">${stSecs(x.ms.p95)}</td><td class="num">${stSecs(x.ms.max)}</td><td class="num">${x.ms.n}</td></tr>`
+                        :`<tr><td>${esc(x.label)}</td><td class="num" colspan="4" style="color:#64748b">not measured in this period</td></tr>`).join("")+`</table></details>`;
+    stLine($("#stLineChart"), S.series, S.target_ms);
+    sp.querySelectorAll("[data-tip]").forEach(n=>{ n.onmousemove=e=>stTip(e,n.dataset.tip); n.onmouseleave=e=>stTip(e,""); });
+  }
+
+  /* guests */
+  const gq=$("#stGuests");
+  if(!G.total){ gq.innerHTML=`<div class="st-empty">No guest activity counted in this period${G.since?"":" yet — counting started when this version was installed"}.</div>`; }
+  else{
+    const gmax=Math.max(1,...G.kinds.map(k=>k.count)), by={}; G.kinds.forEach(k=>by[k.key]=k);
+    gq.innerHTML =
+      `<div class="st-tiles">`+
+        stTile("Guest actions", G.total, G.since?"counted since "+esc(G.since.replace("T"," ")):"") +
+        stTile("Find-my-photos", G.find.searches, G.find.searches? G.find.matched+" found their photos" : "no searches") +
+        stTile("Photos downloaded", by.download.photos, by.download.count+" download"+(by.download.count===1?"":"s")) +
+        stTile("QR scans", by.qr_view.count, "share page opened") +
+      `</div><div class="st-hbar">`+
+      G.kinds.map(k=>`<div>${esc(k.label)}</div><div class="track"><div class="fill" style="width:${k.count/gmax*100}%;${k.count?"":"background:transparent"}"></div></div><div class="val">${k.count}</div>`).join("")+`</div>`;
+  }
+
+  /* health */
+  const dotc=c=>`<span class="st-dot" style="background:${c}"></span>`, ok="#059669", warn="#d97706", bad="#dc2626";
+  const usb=Hh.camera_usb, camOn=Hh.camera_connected;
+  const camV = camOn===null||camOn===undefined ? (usb?dotc(ok)+"Connected":"–") : camOn ? dotc(ok)+"Connected" : dotc(bad)+"Not connected";
+  const usbN = usb ? (usb.usb3 ? "USB 3 · "+(usb.mbps/1000)+" Gbps" : "⚠ USB 2 · "+usb.mbps+" Mbps (use a blue USB 3 port)") : "not on USB";
+  const pct=v=>v==null?"–":Math.round(v)+"%", t=Hh.temp_c;
+  $("#stHealth").innerHTML =
+    stTile("Camera", `<span style="font-size:1rem">${camV}</span>`, esc(usbN)) +
+    stTile("Temperature", t==null?"–":`<span style="font-size:1rem">${dotc(t>=85?bad:t>=75?warn:ok)}</span>${Math.round(t)} °C`, t==null?"":t>=85?"Hot":t>=75?"Warm":"Normal") +
+    stTile("CPU", pct(Hh.cpu_pct), "since the last refresh") +
+    stTile("GPU", pct(Hh.gpu_pct), "right now") +
+    stTile("Memory used", pct(Hh.mem_used_pct), Hh.mem_available_mb!=null? (Hh.mem_available_mb/1024).toFixed(1)+" GB free":"") +
+    stTile("Disk used", pct(Hh.disk_used_pct), Hh.disk_free_gb!=null? Math.round(Hh.disk_free_gb)+" GB free":"") +
+    stTile("Uploads waiting", Hh.sync_pending==null?"–":Hh.sync_pending, "") +
+    stTile("People recognised", Hh.people==null?"–":Hh.people, Hh.faces!=null? Hh.faces+" faces indexed":"");
 }
 /* ---- auto-tune sharpness ---- */
 let tuneTimer=null;
