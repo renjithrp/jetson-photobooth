@@ -108,11 +108,37 @@ def bias_label(v: int) -> str:
     return ev_label(_s16(v) / 1000)
 
 
+# CrImageSize / CrImageQuality. The megapixel figures are the A7R IV's full-frame
+# 3:2 sizes. The "detail" notes are what each choice cost on this booth, measured
+# 2026-12-15 over USB 3 (10 photos each, against M + Standard): shutter to photo
+# on the Jetson.
+_SIZES = {1: ("L (61 MP)", "about 0.4 s slower per photo"),
+          2: ("M (26 MP)", ""),
+          3: ("S (15 MP)", "about 0.1 s faster per photo"),
+          4: ("VGA", "")}
+_QUALITIES = {1: ("Light", ""),
+              2: ("Standard", ""),
+              3: ("Fine", "no slower than Standard"),
+              4: ("Extra Fine", "about 0.15 s slower per photo")}
+
+
+def size_label(v: int) -> str:
+    return _SIZES.get(v, (f"Size {v}", ""))[0]
+
+
+def quality_label(v: int) -> str:
+    return _QUALITIES.get(v, (f"Quality {v}", ""))[0]
+
+
 _LABELS = {"fnumber": fnumber_label, "shutter": shutter_label,
-           "iso": iso_label, "bias": bias_label}
+           "iso": iso_label, "bias": bias_label,
+           "size": size_label, "quality": quality_label}
+_DETAILS = {"size": lambda v: _SIZES.get(v, ("", ""))[1],
+            "quality": lambda v: _QUALITIES.get(v, ("", ""))[1]}
 _TITLES = {"fnumber": "Aperture", "shutter": "Shutter speed",
-           "iso": "ISO", "bias": "Exposure compensation"}
-CONTROLS = ("shutter", "fnumber", "iso", "bias")
+           "iso": "ISO", "bias": "Exposure compensation",
+           "size": "Photo size", "quality": "JPEG quality"}
+CONTROLS = ("shutter", "fnumber", "iso", "bias", "size", "quality")
 
 
 def describe(raw: dict, frame: bytes | None = None) -> dict:
@@ -133,6 +159,7 @@ def describe(raw: dict, frame: bytes | None = None) -> dict:
         if not p:
             continue
         label = _LABELS[key]
+        detail = _DETAILS.get(key, lambda v: "")
         cur = p.get("cur", 0)
         values = list(p.get("values") or [])
         settable = bool(p.get("set")) and len(values) > 1
@@ -142,7 +169,8 @@ def describe(raw: dict, frame: bytes | None = None) -> dict:
         controls.append({
             "key": key, "title": _TITLES[key], "value": cur, "label": label(cur),
             "settable": settable,
-            "options": [{"value": v, "label": label(v)} for v in values] if settable else [],
+            "options": [{"value": v, "label": label(v), "detail": detail(v)}
+                        for v in values] if settable else [],
         })
 
     # Metering. In M the camera reports how far the chosen exposure is from what its
@@ -204,6 +232,8 @@ class _MockCamera:
             "shutter": {"cur": (1 << 16) | 125, "get": True, "set": True, "values": ss},
             "iso": {"cur": 400, "get": True, "set": True, "values": iso},
             "bias": {"cur": 0, "get": True, "set": False, "values": []},
+            "size": {"cur": 2, "get": True, "set": True, "values": [1, 2, 3]},
+            "quality": {"cur": 2, "get": True, "set": True, "values": [4, 3, 2]},
             "mode": {"cur": 1, "get": True, "set": False, "values": []},
             "meter": {"cur": 0, "get": True, "set": False, "values": []},
             "lv_effect": {"cur": 1, "get": True, "set": False, "values": []},
@@ -254,7 +284,7 @@ def write(s: Settings, prop: str, value: int, frame: bytes | None = None) -> dic
         return {"ok": False, "error": "unknown setting"}
     if uses_daemon(s):
         q = urllib.parse.urlencode({"prop": prop, "value": int(value)})
-        raw = _daemon(s, "/exposure/set?" + q, timeout=8.0)
+        raw = _daemon(s, "/exposure/set?" + q, timeout=15.0)   # the daemon retries a just-shot camera
     else:
         raw = _mock.set(prop, int(value))
     return describe(raw, frame)

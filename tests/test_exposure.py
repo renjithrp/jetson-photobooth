@@ -110,7 +110,7 @@ def test_api_requires_admin(client):
 def test_api_reads_and_sets_on_the_mock_camera(admin):
     admin.put("/api/settings", json={"camera": {"backend": "mock"}, "preview": {"source": "mock"}})
     d = admin.get("/api/camera/exposure").json()
-    assert d["ok"] and {c["key"] for c in d["controls"]} == {"shutter", "fnumber", "iso", "bias"}
+    assert d["ok"] and {c["key"] for c in d["controls"]} == {"shutter", "fnumber", "iso", "bias", "size", "quality"}
 
     iso = next(c for c in d["controls"] if c["key"] == "iso")
     target = next(o for o in iso["options"] if o["label"] == "ISO 1600")
@@ -150,3 +150,47 @@ def test_preview_meter_fills_in_only_when_the_body_has_none_and_preview_shows_ex
     assert ex.describe(_raw(), _jpeg(40))["meter"]["source"] == "meter"
     raw["props"]["lv_effect"]["cur"] = 2                # Setting Effect OFF
     assert ex.describe(raw, _jpeg(40))["meter"] is None
+
+
+# ---- photo size and JPEG quality ---------------------------------------------
+def test_size_and_quality_labels():
+    assert ex.size_label(1) == "L (61 MP)" and ex.size_label(2) == "M (26 MP)"
+    assert ex.size_label(3) == "S (15 MP)" and ex.size_label(9) == "Size 9"
+    assert ex.quality_label(2) == "Standard" and ex.quality_label(4) == "Extra Fine"
+    assert ex.quality_label(7) == "Quality 7"
+
+
+def test_size_and_quality_are_described_with_their_speed_cost():
+    raw = {"ok": True, "props": {
+        "mode": {"cur": 1},
+        "size": {"cur": 2, "get": True, "set": True, "values": [1, 2, 3]},
+        "quality": {"cur": 2, "get": True, "set": True, "values": [4, 3, 2]}}}
+    by = {c["key"]: c for c in ex.describe(raw)["controls"]}
+    assert by["size"]["title"] == "Photo size" and by["size"]["label"] == "M (26 MP)"
+    opts = {o["value"]: o for o in by["size"]["options"]}
+    assert "slower" in opts[1]["detail"] and opts[2]["detail"] == "" and "faster" in opts[3]["detail"]
+    q = {o["value"]: o for o in by["quality"]["options"]}
+    assert [o["label"] for o in by["quality"]["options"]] == ["Extra Fine", "Fine", "Standard"]
+    assert "slower" in q[4]["detail"] and "no slower" in q[3]["detail"]
+
+
+def test_exposure_options_carry_an_empty_detail():
+    raw = {"ok": True, "props": {"mode": {"cur": 1},
+           "iso": {"cur": 400, "get": True, "set": True, "values": [100, 400]}}}
+    (iso,) = ex.describe(raw)["controls"]
+    assert all(o["detail"] == "" for o in iso["options"])
+
+
+def test_size_and_quality_can_be_set_through_the_api(admin):
+    admin.put("/api/settings", json={"camera": {"backend": "mock"}, "preview": {"source": "mock"}})
+    d = admin.get("/api/camera/exposure").json()
+    keys = [c["key"] for c in d["controls"]]
+    assert keys[-2:] == ["size", "quality"]
+    r = admin.post("/api/camera/exposure", json={"prop": "size", "value": 1}).json()
+    assert {c["key"]: c for c in r["controls"]}["size"]["label"] == "L (61 MP)"
+    r = admin.post("/api/camera/exposure", json={"prop": "quality", "value": 3}).json()
+    assert {c["key"]: c for c in r["controls"]}["quality"]["label"] == "Fine"
+    bad = admin.post("/api/camera/exposure", json={"prop": "size", "value": 4}).json()
+    assert bad["ok"] is False                       # not a size this camera offers
+    admin.post("/api/camera/exposure", json={"prop": "size", "value": 2})
+    admin.post("/api/camera/exposure", json={"prop": "quality", "value": 2})

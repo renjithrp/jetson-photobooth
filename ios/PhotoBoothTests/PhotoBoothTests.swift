@@ -356,3 +356,19 @@ final class LatencyLogTests: XCTestCase {
         XCTAssertNil(BoothState.session(ofCaptureID: "nounderscore"))
     }
 }
+
+final class PhotoSizeTests: XCTestCase {
+    func testOptionMenuLabelAddsTheSpeedCost() throws {
+        let json = Data(#"""
+        {"ok":true,"controls":[{"key":"size","title":"Photo size","value":2,"label":"M (26 MP)","settable":true,
+          "options":[{"value":1,"label":"L (61 MP)","detail":"about 0.4 s slower per photo"},
+                     {"value":2,"label":"M (26 MP)","detail":""},
+                     {"value":3,"label":"S (15 MP)"}]}]}
+        """#.utf8)
+        let s = try JSONDecoder().decode(ExposureState.self, from: json)
+        let opts = try XCTUnwrap(s.controls?.first?.options)
+        XCTAssertEqual(opts[0].menuLabel, "L (61 MP) · about 0.4 s slower per photo")
+        XCTAssertEqual(opts[1].menuLabel, "M (26 MP)")
+        XCTAssertEqual(opts[2].menuLabel, "S (15 MP)")      // older booth: no detail field
+    }
+}

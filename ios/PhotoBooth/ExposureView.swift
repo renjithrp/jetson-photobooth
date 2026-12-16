@@ -6,7 +6,16 @@ import SwiftUI
 /// the values the camera would accept, its mode and a meter reading.
 struct ExposureState: Decodable, Equatable {
     struct Mode: Decodable, Equatable { let short: String; let name: String; let hint: String }
-    struct Option: Decodable, Equatable, Hashable { let value: Int; let label: String }
+    struct Option: Decodable, Equatable, Hashable {
+        let value: Int
+        let label: String
+        var detail: String? = nil        // e.g. what a photo size costs in speed
+        /// "L (61 MP) · about 0.4 s slower per photo"
+        var menuLabel: String {
+            guard let d = detail, !d.isEmpty else { return label }
+            return "\(label) · \(d)"
+        }
+    }
     struct Control: Decodable, Equatable, Identifiable {
         let key: String
         let title: String
@@ -164,7 +173,7 @@ struct ExposureView: View {
             Picker(c.title, selection: Binding(
                 get: { c.value },
                 set: { v in Task { await change(c.key, to: v) } })) {
-                ForEach(c.options, id: \.self) { o in Text(o.label).tag(o.value) }
+                ForEach(c.options, id: \.self) { o in Text(o.menuLabel).tag(o.value) }
             }
             .disabled(setting != nil || tune?.isRunning == true)
         } else {

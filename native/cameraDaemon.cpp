@@ -702,6 +702,8 @@ static const ExpProp kExpProps[] = {
     {"shutter",   SCRSDK::CrDeviceProperty_ShutterSpeed,             4, true},
     {"iso",       SCRSDK::CrDeviceProperty_IsoSensitivity,           4, true},
     {"bias",      SCRSDK::CrDeviceProperty_ExposureBiasCompensation, 2, true},
+    {"size",      SCRSDK::CrDeviceProperty_ImageSize,                2, true},
+    {"quality",   SCRSDK::CrDeviceProperty_StillImageQuality,        2, true},
     {"mode",      SCRSDK::CrDeviceProperty_ExposureProgramMode,      4, false},
     {"meter",     SCRSDK::CrDeviceProperty_MeteredManualLevel,       2, false},
     {"lv_effect", SCRSDK::CrDeviceProperty_LiveViewDisplayEffect,    2, false},
@@ -787,7 +789,10 @@ std::string setExposure(const std::string& name, uint64_t value)
         if(name == kExpProps[k].name && kExpProps[k].settable) ep = &kExpProps[k];
     if(!ep) return "{\"ok\":false,\"error\":\"unknown setting\"}";
     if(!m_connected) return "{\"ok\":false,\"error\":\"camera not connected\"}";
-    {
+    // The A7R IV reports a setting as not changeable for a moment after a shot
+    // (measured: a change sent 0.6 s after a capture is refused), so a refusal is
+    // retried for a few seconds before it is reported.
+    for(int attempt = 0; ; ++attempt) {
         std::unique_lock<std::mutex> lk(g_sdk, std::defer_lock);
         if(!lockSdkFor(lk, 1500)) return "{\"ok\":false,\"busy\":true}";
 
@@ -800,9 +805,11 @@ std::string setExposure(const std::string& name, uint64_t value)
             return "{\"ok\":false,\"error\":\"could not read that setting\"}";
         }
         const char* problem = nullptr;
+        bool retry = false;
         if(!list[0].IsSetEnableCurrentValue()) {
             // e.g. shutter speed with the mode dial on A, or anything on Auto
             problem = "the camera's current mode does not allow changing this";
+            retry = attempt < 5;
         } else {
             std::vector<uint64_t> vals = propValues(list[0], ep->elemSize);
             bool offered = false;
@@ -815,8 +822,13 @@ std::string setExposure(const std::string& name, uint64_t value)
             if(err) problem = "the camera rejected the change";
         }
         SCRSDK::ReleaseDeviceProperties(m_device_handle, list);
-        if(problem) return std::string("{\"ok\":false,\"error\":\"") + problem + "\"}";
-        printf("[daemon] exposure: %s -> %llu\n", ep->name, (unsigned long long)value);
+        if(!problem) {
+            printf("[daemon] exposure: %s -> %llu\n", ep->name, (unsigned long long)value);
+            break;
+        }
+        if(!retry) return std::string("{\"ok\":false,\"error\":\"") + problem + "\"}";
+        lk.unlock();
+        std::this_thread::sleep_for(std::chrono::milliseconds(600));
     }
     // The camera applies a change asynchronously and the SDK's copy of the property
     // lags by up to a second (measured on the A7R IV), so wait until it reads back

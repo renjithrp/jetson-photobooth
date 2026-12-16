@@ -1211,7 +1211,7 @@ function renderExposure(d){
       <div${i?' style="margin-top:.7rem"':""}><label class="fld">${esc(c.title)}</label>
       ${c.settable
         ? `<select data-exp="${c.key}" onchange="setExposure(this)">${c.options.map(o=>
-            `<option value="${o.value}"${o.value===c.value?" selected":""}>${esc(o.label)}</option>`).join("")}</select>`
+            `<option value="${o.value}"${o.value===c.value?" selected":""}>${esc(o.label+(o.detail?" · "+o.detail:""))}</option>`).join("")}</select>`
         : `<div class="exp-fixed">${esc(c.label)} <span style="font-size:.75rem">· not adjustable in this camera mode</span></div>`}
       </div>`).join("");
   }
